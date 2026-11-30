@@ -203,6 +203,9 @@ mean "record everything":
 | Analytics Engine (aggregate only) | `analyticsEngineSink()` | -                | none (takes an `AnalyticsEngineDataset` binding directly) |
 | OTLP                              | `otlpSink()`            | `OtlpSink()`     | `@opentelemetry/api` v1 / `mcpsignals[otlp]`              |
 
+There is no ClickHouse sink. `schema/events.md` has ClickHouse `CREATE TABLE`
+DDL only. To write to ClickHouse, implement the `Sink` interface yourself.
+
 Node.js imports these from `mcpsignals`, Python from `mcpsignals.sinks`;
 install only the dependency for the sink you use. `console` writes JSON
 lines to stdout by default and is what Python uses when you pass no `sinks`
@@ -424,6 +427,11 @@ more, and a sink holds the whole batch in memory while it writes.
 ## Support
 
 `mcpsignals` is built and maintained by [Zentered Studios](https://github.com/zentered-studios).
+
+Getting help: open an issue at
+[github.com/zentered-studios/mcpsignals/issues](https://github.com/zentered-studios/mcpsignals/issues),
+or write to patrick@zentered-studios.com.
+
 The library itself is free and always will be - if you want help wiring it
 into an existing MCP server, a sink for a warehouse that isn't listed here,
 or ongoing support on a production deployment, reach out at

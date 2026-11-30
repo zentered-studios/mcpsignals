@@ -95,8 +95,8 @@ OpenTelemetry collector instead.
 
 ## What it finds
 
-[Roadbook](https://roadbook.us) runs mcpsignals on its MCP server and writes
-to Cloudflare D1. These are its 23 tool calls from 2026-09-03 to 2026-10-08,
+[Roadbook](https://roadbook.us) is Zentered Studios' own product. It runs
+mcpsignals on its MCP server and writes to Cloudflare D1. These are its 23 tool calls from 2026-09-03 to 2026-10-08,
 all successful, all from Claude Code:
 
 | Tool                   | Calls | Avg request | Avg response | Response / request |

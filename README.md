@@ -7,8 +7,9 @@
 
 # mcpsignals
 
-You put an MCP server in front of your API so agents could use it.
-`mcpsignals` is Google Analytics for those tools: see which ones your
+You put an MCP server in front of your API so agents could use it. An MCP
+server is a program that exposes tools to AI agents over the Model Context
+Protocol (MCP). `mcpsignals` is Google Analytics for those tools: see which ones your
 team's agents actually reach for, which are slow or failing, and which are
 quietly burning tokens and cost by returning far more output than anyone
 asked for. All of it lands in a database you already run, not a vendor's
@@ -21,6 +22,13 @@ dashboard.
   anonymous ping.
 - **Redacted by default.** Tool arguments aren't recorded unless you opt in,
   and even then only key names and value types.
+
+**Status**
+
+- Current major version: 2 (see [releases](https://github.com/zentered-studios/mcpsignals/releases)).
+- Runtimes: Node.js 20+, Python 3.10+, Go 1.25.0+.
+- License: MIT.
+- Built and maintained by [Zentered Studios](https://github.com/zentered-studios).
 
 ## Quick start
 

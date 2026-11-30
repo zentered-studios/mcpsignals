@@ -15,7 +15,7 @@ npm install mcpsignals @modelcontextprotocol/server zod
 ```
 
 `@modelcontextprotocol/server` (v2) and `zod` are peer dependencies - you
-already have them if you have an MCP server. Warehouse clients (`pg`,
+already have them if you have an MCP server. Sink clients (`pg`,
 `@google-cloud/bigquery`, `@opentelemetry/api`) are optional peer
 dependencies: only install the one for the sink you use.
 

@@ -7,8 +7,9 @@
 
 # mcpsignals
 
-You put an MCP server in front of your API so agents could use it.
-`mcpsignals` is Google Analytics for those tools: see which ones your
+You put an MCP server in front of your API so agents could use it. An MCP
+server is a program that exposes tools to AI agents over the Model Context
+Protocol (MCP). `mcpsignals` is Google Analytics for those tools: see which ones your
 team's agents actually reach for, which are slow or failing, and which are
 quietly burning tokens and cost by returning far more output than anyone
 asked for. All of it lands in a database you already run, not a vendor's
@@ -22,9 +23,23 @@ dashboard.
 - **Redacted by default.** Tool arguments aren't recorded unless you opt in,
   and even then only key names and value types.
 
+**Status**
+
+- Current major version: 2 (see [releases](https://github.com/zentered-studios/mcpsignals/releases)).
+- Runtimes: Node.js 20+, Python 3.10+, Go 1.25.0+.
+- License: MIT.
+- Built and maintained by [Zentered Studios](https://github.com/zentered-studios).
+
 ## Quick start
 
+A sink is where events are written: the console, Postgres, BigQuery, an
+OpenTelemetry collector, and so on. See [Sinks](#sinks) for the full list.
+
 **Node.js**
+
+On a stdio transport, `StdioServerTransport` writes to `process.stdout`, the
+same stream the default console sink uses. Mixed output breaks the MCP wire.
+For stdio servers, pass `consoleSink({ stream: process.stderr })`.
 
 ```ts
 import { McpServer } from '@modelcontextprotocol/server';
@@ -35,6 +50,7 @@ const server = new McpServer({ name: 'my-server', version: '1.0.0' });
 instrument(server, {
   serverName: 'my-server',
   serverVersion: '1.0.0',
+  // For a stdio server: consoleSink({ stream: process.stderr })
   sinks: [consoleSink()]
 });
 
@@ -49,11 +65,10 @@ server.registerTool(
 );
 ```
 
-On a stdio transport, pass `consoleSink({ stream: process.stderr })`. stdout
-is the MCP wire there, and `StdioServerTransport` writes to the same
-`process.stdout` the default sink uses. See [Sinks](#sinks).
-
 **Python**
+
+This snippet needs the v2 `mcp` SDK (`mcp>=2.0.0`), the only version this
+package targets.
 
 ```python
 from mcp.server.mcpserver import MCPServer
@@ -87,8 +102,8 @@ OpenTelemetry collector instead.
 
 ## What it finds
 
-[Roadbook](https://roadbook.us) runs mcpsignals on its MCP server and writes
-to Cloudflare D1. These are its 23 tool calls from 2026-09-03 to 2026-10-08,
+[Roadbook](https://roadbook.us) is Zentered Studios' own product. It runs
+mcpsignals on its MCP server and writes to Cloudflare D1. These are its 23 tool calls from 2026-09-03 to 2026-10-08,
 all successful, all from Claude Code:
 
 | Tool                   | Calls | Avg request | Avg response | Response / request |
@@ -187,6 +202,9 @@ mean "record everything":
 | D1                                | `d1Sink()`              | -                | none (takes a `D1Database` binding directly)              |
 | Analytics Engine (aggregate only) | `analyticsEngineSink()` | -                | none (takes an `AnalyticsEngineDataset` binding directly) |
 | OTLP                              | `otlpSink()`            | `OtlpSink()`     | `@opentelemetry/api` v1 / `mcpsignals[otlp]`              |
+
+There is no ClickHouse sink. `schema/events.md` has ClickHouse `CREATE TABLE`
+DDL only. To write to ClickHouse, implement the `Sink` interface yourself.
 
 Node.js imports these from `mcpsignals`, Python from `mcpsignals.sinks`;
 install only the dependency for the sink you use. `console` writes JSON
@@ -409,6 +427,11 @@ more, and a sink holds the whole batch in memory while it writes.
 ## Support
 
 `mcpsignals` is built and maintained by [Zentered Studios](https://github.com/zentered-studios).
+
+Getting help: open an issue at
+[github.com/zentered-studios/mcpsignals/issues](https://github.com/zentered-studios/mcpsignals/issues),
+or write to patrick@zentered-studios.com.
+
 The library itself is free and always will be - if you want help wiring it
 into an existing MCP server, a sink for a warehouse that isn't listed here,
 or ongoing support on a production deployment, reach out at

@@ -6,17 +6,26 @@ create the dataset or tables for you - do that once, up front.
 
 ## 1. Create the dataset and tables
 
-The `CREATE TABLE` statements live in
-[`schema/events.md`](../schema/events.md#bigquery) - copy them as-is. The
-quickest way to run them is `bq query`, or paste them into the BigQuery
-Studio SQL editor in the Cloud console:
+The `CREATE TABLE` statement lives in the BigQuery section of
+[`schema/events.md`](../schema/events.md#bigquery) - copy it as-is. The
+quickest way to run it is `bq query`, or paste it into the BigQuery Studio
+SQL editor in the Cloud console.
+
+`bq` doesn't read Markdown, so first save the statement to
+`schema-bigquery.sql`. From a clone of this repository, this command
+extracts it:
 
 ```sh
-bq query --use_legacy_sql=false < schema-bigquery.sql
+awk '/^### BigQuery/{f=1;next} f&&/^[`][`][`]sql/{g=1;next} g&&/^[`][`][`]/{exit} g' \
+  schema/events.md > schema-bigquery.sql
 ```
 
-(where `schema-bigquery.sql` is the BigQuery section of `schema/events.md`
-saved to a file - `bq` doesn't read Markdown directly).
+Create the dataset, then run the statement:
+
+```sh
+bq mk --dataset mcpsignals
+bq query --use_legacy_sql=false < schema-bigquery.sql
+```
 
 This creates `mcpsignals.tool_call`, partitioned by day on `ts` and
 clustered by `server_name` and `tool_name`, which keeps queries scoped to a
@@ -31,8 +40,7 @@ default.
 
 The sink authenticates the same way the underlying Google Cloud client
 library always does: **Application Default Credentials (ADC)**. There is no
-`mcpsignals`-specific credential config, per the project's "no invented
-config file format" rule.
+`mcpsignals`-specific credential config and no config file to learn.
 
 The common cases:
 
@@ -93,7 +101,6 @@ expects for `JSON`-typed fields. Null stays null.
   seconds), and very recently streamed rows aren't eligible for
   `UPDATE`/`DELETE` until they've settled - normal BigQuery streaming-insert
   behavior, not something this sink works around.
-- A failing insert is caught, logged once, and dropped - per the project's
-  "a broken sink must never break the host server" rule, `mcpsignals` does
-  not retry or buffer failed BigQuery writes beyond the sink's own event
-  buffer.
+- A failing insert is caught, logged once, and dropped, so a broken sink never
+  breaks the host server. `mcpsignals` does not retry or buffer failed
+  BigQuery writes beyond the sink's own event buffer.

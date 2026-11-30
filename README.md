@@ -32,7 +32,14 @@ dashboard.
 
 ## Quick start
 
+A sink is where events are written: the console, Postgres, BigQuery, an
+OpenTelemetry collector, and so on. See [Sinks](#sinks) for the full list.
+
 **Node.js**
+
+On a stdio transport, `StdioServerTransport` writes to `process.stdout`, the
+same stream the default console sink uses. Mixed output breaks the MCP wire.
+For stdio servers, pass `consoleSink({ stream: process.stderr })`.
 
 ```ts
 import { McpServer } from '@modelcontextprotocol/server';
@@ -43,6 +50,7 @@ const server = new McpServer({ name: 'my-server', version: '1.0.0' });
 instrument(server, {
   serverName: 'my-server',
   serverVersion: '1.0.0',
+  // For a stdio server: consoleSink({ stream: process.stderr })
   sinks: [consoleSink()]
 });
 
@@ -57,11 +65,10 @@ server.registerTool(
 );
 ```
 
-On a stdio transport, pass `consoleSink({ stream: process.stderr })`. stdout
-is the MCP wire there, and `StdioServerTransport` writes to the same
-`process.stdout` the default sink uses. See [Sinks](#sinks).
-
 **Python**
+
+This snippet needs the v2 `mcp` SDK (`mcp>=2.0.0`), the only version this
+package targets.
 
 ```python
 from mcp.server.mcpserver import MCPServer

@@ -1,7 +1,7 @@
 {
   "name": "mcpsignals",
   "version": "0.1.0",
-  "description": "Drop-in instrumentation for MCP servers. Writes tool-call events to a warehouse you own.",
+  "description": "Drop-in instrumentation for MCP servers. Writes tool-call events to a database you own.",
   "license": "MIT",
   "repository": {
     "type": "git",

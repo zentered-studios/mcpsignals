@@ -11,7 +11,7 @@ low-level `Server`, `mcp>=2.0.0`).
 
 ```bash
 pip install mcpsignals
-# with a warehouse sink:
+# with a sink that needs extra dependencies:
 pip install "mcpsignals[postgres]"   # or [bigquery], [otlp]
 ```
 
@@ -40,7 +40,7 @@ to run before any tool is registered.
 
 With no sink configured it writes JSON lines to stdout. On a stdio
 transport pass `sinks=[ConsoleSink(stream=sys.stderr)]`, because the MCP
-spec reserves stdout for protocol messages. To write to your own warehouse
+spec reserves stdout for protocol messages. To write to your own database
 instead:
 
 ```python

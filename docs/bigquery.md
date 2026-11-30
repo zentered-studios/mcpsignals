@@ -40,8 +40,7 @@ default.
 
 The sink authenticates the same way the underlying Google Cloud client
 library always does: **Application Default Credentials (ADC)**. There is no
-`mcpsignals`-specific credential config, per the project's "no invented
-config file format" rule.
+`mcpsignals`-specific credential config and no config file to learn.
 
 The common cases:
 
@@ -102,7 +101,6 @@ expects for `JSON`-typed fields. Null stays null.
   seconds), and very recently streamed rows aren't eligible for
   `UPDATE`/`DELETE` until they've settled - normal BigQuery streaming-insert
   behavior, not something this sink works around.
-- A failing insert is caught, logged once, and dropped - per the project's
-  "a broken sink must never break the host server" rule, `mcpsignals` does
-  not retry or buffer failed BigQuery writes beyond the sink's own event
-  buffer.
+- A failing insert is caught, logged once, and dropped, so a broken sink never
+  breaks the host server. `mcpsignals` does not retry or buffer failed
+  BigQuery writes beyond the sink's own event buffer.

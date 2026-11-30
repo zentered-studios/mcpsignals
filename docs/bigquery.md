@@ -16,7 +16,7 @@ SQL editor in the Cloud console.
 extracts it:
 
 ```sh
-awk '/^### BigQuery/{f=1;next} f&&/^```sql/{g=1;next} g&&/^```/{exit} g' \
+awk '/^### BigQuery/{f=1;next} f&&/^[`][`][`]sql/{g=1;next} g&&/^[`][`][`]/{exit} g' \
   schema/events.md > schema-bigquery.sql
 ```
 

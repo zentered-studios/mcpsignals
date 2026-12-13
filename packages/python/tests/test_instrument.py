@@ -148,6 +148,28 @@ async def test_error_path_explicit_is_error_result_records_failure():
 
 
 @pytest.mark.asyncio
+async def test_error_message_joins_text_blocks_with_a_space():
+    server, sink = build_server()
+
+    @server.tool()
+    def two_blocks() -> CallToolResult:
+        return CallToolResult(
+            is_error=True,
+            content=[
+                TextContent(type="text", text="first"),
+                TextContent(type="text", text="second"),
+            ],
+        )
+
+    async with Client(server) as client:
+        await client.call_tool("two_blocks", {})
+        await asyncio.sleep(0.05)
+
+    assert len(sink.events) == 1
+    assert sink.events[0].error_message == "first second"
+
+
+@pytest.mark.asyncio
 async def test_explicit_error_kind_auth_required_keeps_message():
     server, sink = build_server()
 
@@ -585,6 +607,38 @@ async def test_duration_ms_excludes_resolve_identity():
     assert order == ["handler", "resolver"]
     assert event.user_id == "u-1"
     assert event.org_id == "o-1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("elapsed_ms", "expected"),
+    [(1.4, 1), (1.5, 2), (1.6, 2), (2.5, 3), (0.4, 0)],
+)
+async def test_duration_ms_rounds_half_up_like_node(monkeypatch, elapsed_ms, expected):
+    server, sink = build_server()
+
+    @server.tool()
+    def instant() -> str:
+        return "ok"
+
+    # First call is the handler start, every later call is the end. Binary
+    # floats make 1.5 and 2.5 land exactly on .5 after the * 1000.
+    calls = {"n": 0}
+
+    def fake_perf_counter() -> float:
+        calls["n"] += 1
+        return 0.0 if calls["n"] == 1 else elapsed_ms / 1000
+
+    async with Client(server) as client:
+        # `mcpsignals.instrument` the attribute is the function, so go through sys.modules.
+        module = sys.modules["mcpsignals.instrument"]
+        monkeypatch.setattr(module.time, "perf_counter", fake_perf_counter)
+        await client.call_tool("instant", {})
+        await asyncio.sleep(0.05)
+        monkeypatch.undo()
+
+    assert len(sink.events) == 1
+    assert sink.events[0].duration_ms == expected
 
 
 @pytest.mark.asyncio

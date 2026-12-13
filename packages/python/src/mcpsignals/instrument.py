@@ -29,6 +29,7 @@ import asyncio
 import inspect
 import json
 import logging
+import math
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
@@ -98,14 +99,18 @@ def _declared_error_kind(result: Any) -> ErrorKind | None:
 
 
 def _content_to_text(content: Any) -> str | None:
-    if not content:
-        return None
+    """Join the `text` of every text block with a space, like node's
+    `extractErrorMessage`: only `type == "text"` blocks with a string `text`
+    count, and empty strings are kept."""
     parts = []
-    for block in content:
-        text = block.get("text") if isinstance(block, Mapping) else getattr(block, "text", None)
-        if text:
+    for block in content or ():
+        if isinstance(block, Mapping):
+            block_type, text = block.get("type"), block.get("text")
+        else:
+            block_type, text = getattr(block, "type", None), getattr(block, "text", None)
+        if block_type == "text" and isinstance(text, str):
             parts.append(text)
-    return "\n".join(parts) if parts else None
+    return " ".join(parts) or None
 
 
 def _result_type(result: Any) -> ResultType:
@@ -376,8 +381,9 @@ def instrument(
         async def _record(ts: datetime, error: BaseException | None, result: Any) -> None:
             # First thing: the handler has just settled, so this is the
             # response time. Everything below, `resolve_identity` included,
-            # is outside the timed window.
-            duration_ms = int((time.perf_counter() - start) * 1000)
+            # is outside the timed window. Round half up, like Node's
+            # `Math.round` (built-in `round()` rounds half to even).
+            duration_ms = math.floor((time.perf_counter() - start) * 1000 + 0.5)
 
             # Runs after the handler so its latency never lands in
             # `duration_ms`. It still runs before the result is returned, so

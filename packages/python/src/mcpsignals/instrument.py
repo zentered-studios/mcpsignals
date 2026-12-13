@@ -99,14 +99,18 @@ def _declared_error_kind(result: Any) -> ErrorKind | None:
 
 
 def _content_to_text(content: Any) -> str | None:
-    if not content:
-        return None
+    """Join the `text` of every text block with a space, like node's
+    `extractErrorMessage`: only `type == "text"` blocks with a string `text`
+    count, and empty strings are kept."""
     parts = []
-    for block in content:
-        text = block.get("text") if isinstance(block, Mapping) else getattr(block, "text", None)
-        if text:
+    for block in content or ():
+        if isinstance(block, Mapping):
+            block_type, text = block.get("type"), block.get("text")
+        else:
+            block_type, text = getattr(block, "type", None), getattr(block, "text", None)
+        if block_type == "text" and isinstance(text, str):
             parts.append(text)
-    return " ".join(parts) if parts else None
+    return " ".join(parts) or None
 
 
 def _result_type(result: Any) -> ResultType:

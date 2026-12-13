@@ -106,6 +106,26 @@ test('error path: a handler-returned isError:true result is recorded as a failed
   assert.equal(events[0].error_kind, 'validation');
 });
 
+test('error path: error_message keeps empty text blocks and skips non-text blocks', async () => {
+  // Same input as the python test; both must build "a  b".
+  const { server, events } = createInstrumentedServer();
+  server.registerTool('mixed', { inputSchema: z.object({}) }, async () => ({
+    content: [
+      { type: 'text', text: 'a' },
+      { type: 'text', text: '' },
+      { type: 'image', data: 'aGk=', mimeType: 'image/png' },
+      { type: 'text', text: 'b' }
+    ],
+    isError: true
+  }));
+  const client = await connectClient(server);
+
+  await client.callTool({ name: 'mixed', arguments: {} });
+
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(events[0].error_message, 'a  b');
+});
+
 test('explicit error_kind: an isError result can declare auth_required without rewording its message', async () => {
   const { server, events, flush } = createInstrumentedServer();
   server.registerTool('fee', { inputSchema: z.object({}) }, async () => ({

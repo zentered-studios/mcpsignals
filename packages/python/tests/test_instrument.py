@@ -9,9 +9,10 @@ import pytest
 from mcp.client.client import Client
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import CallToolResult, Implementation, TextContent
+from mcp.types import CallToolResult, ImageContent, Implementation, TextContent
 from mcpsignals import ERROR_KIND_META_KEY, InstrumentHandle, handle_for, instrument
 from mcpsignals.events import ToolCallEvent
+from mcpsignals.instrument import _content_to_text
 from mcpsignals.intent_capture import MAX_IDENTIFIER_LENGTH, MAX_INTENT_LENGTH
 from mcpsignals.redaction import RedactionConfig
 from starlette.applications import Starlette
@@ -167,6 +168,52 @@ async def test_error_message_joins_text_blocks_with_a_space():
 
     assert len(sink.events) == 1
     assert sink.events[0].error_message == "first second"
+
+
+@pytest.mark.asyncio
+async def test_error_message_keeps_empty_text_blocks_and_skips_non_text_blocks():
+    # Same input as the node test: node keeps empty strings and reads only
+    # `type === "text"` blocks, so both build "a  b".
+    server, sink = build_server()
+
+    @server.tool()
+    def mixed_blocks() -> CallToolResult:
+        return CallToolResult(
+            is_error=True,
+            content=[
+                TextContent(type="text", text="a"),
+                TextContent(type="text", text=""),
+                ImageContent(type="image", data="aGk=", mime_type="image/png"),
+                TextContent(type="text", text="b"),
+            ],
+        )
+
+    async with Client(server) as client:
+        await client.call_tool("mixed_blocks", {})
+        await asyncio.sleep(0.05)
+
+    assert sink.events[0].error_message == "a  b"
+
+
+def test_content_to_text_matches_node_extract_error_message():
+    assert (
+        _content_to_text(
+            [
+                {"type": "text", "text": "a"},
+                {"type": "text", "text": ""},
+                {"type": "text", "text": "b"},
+            ]
+        )
+        == "a  b"
+    )
+    # a non-text block never contributes, even when it carries a `text` field
+    assert (
+        _content_to_text([{"type": "resource", "text": "x"}, {"type": "text", "text": "b"}]) == "b"
+    )
+    assert _content_to_text([{"type": "text"}, {"type": "text", "text": 5}]) is None
+    assert _content_to_text([{"type": "text", "text": ""}]) is None
+    assert _content_to_text([]) is None
+    assert _content_to_text(None) is None
 
 
 @pytest.mark.asyncio

@@ -37,3 +37,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      # codeql-action/init and codeql-action/analyze must run the same version.
+      # Separate PRs leave them split and fail CodeQL with a version mismatch.
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"

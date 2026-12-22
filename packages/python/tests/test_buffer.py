@@ -1,4 +1,7 @@
 import asyncio
+import logging
+import subprocess
+import sys
 
 import pytest
 from mcpsignals.buffer import EventBuffer
@@ -26,6 +29,36 @@ class FailingSink:
         raise RuntimeError("sink is down")
 
 
+class BlockingSink:
+    """Every write waits for `release`. Records batches and overlapping writes."""
+
+    def __init__(self):
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.batches: list[list[str]] = []
+        self.active = 0
+        self.max_active = 0
+
+    async def write(self, events):
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        self.started.set()
+        try:
+            await self.release.wait()
+            self.batches.append([event.tool_name for event in events])
+        finally:
+            self.active -= 1
+
+
+async def until(condition):
+    """Wait for a background write to make `condition()` true."""
+    for _ in range(1000):
+        if condition():
+            return
+        await asyncio.sleep(0.001)
+    raise AssertionError("condition not met within 1s")
+
+
 @pytest.mark.asyncio
 async def test_flushes_on_size_threshold():
     sink = RecordingSink()
@@ -34,6 +67,7 @@ async def test_flushes_on_size_threshold():
     await buffer.add(make_event("a"))
     assert sink.batches == []  # below threshold, not flushed yet
     await buffer.add(make_event("b"))
+    await until(lambda: sink.batches)
     assert len(sink.batches) == 1
     assert len(sink.batches[0]) == 2
 
@@ -66,6 +100,7 @@ async def test_sink_failure_is_swallowed_and_does_not_raise():
 
     # Must not raise, even though the sink always raises.
     await buffer.add(make_event("a"))
+    await buffer.flush()
     assert sink.calls == 1
 
 
@@ -76,6 +111,7 @@ async def test_one_sink_failing_does_not_block_another():
     buffer = EventBuffer([bad, good], buffer_size=1, flush_interval_s=999)
 
     await buffer.add(make_event("a"))
+    await buffer.flush()
     assert bad.calls == 1
     assert len(good.batches) == 1
 
@@ -212,3 +248,162 @@ async def test_cancelling_close_propagates_and_skips_final_flush():
         await close_task
     # A cancelled close() must not go on to perform the final flush.
     assert sink.batches == []
+
+
+@pytest.mark.asyncio
+async def test_add_never_waits_for_the_sink():
+    sink = BlockingSink()
+    buffer = EventBuffer([sink], buffer_size=1, flush_interval_s=None)
+
+    # Would hang here if add() awaited the write: nothing releases the sink yet.
+    await asyncio.wait_for(buffer.add(make_event("a")), timeout=1)
+    await asyncio.wait_for(sink.started.wait(), timeout=1)
+    assert sink.batches == []
+
+    sink.release.set()
+    await buffer.flush()
+    assert sink.batches == [["a"]]
+
+
+@pytest.mark.asyncio
+async def test_events_added_during_a_write_go_out_in_one_following_write():
+    sink = BlockingSink()
+    buffer = EventBuffer([sink], buffer_size=2, flush_interval_s=None)
+    for name in "ab":
+        await buffer.add(make_event(name))
+    await asyncio.wait_for(sink.started.wait(), timeout=1)
+    for name in "cdefg":
+        await buffer.add(make_event(name))
+
+    sink.release.set()
+    await until(lambda: len(sink.batches) == 2)  # no flush() needed: threshold is met
+    assert sink.batches == [["a", "b"], ["c", "d", "e", "f", "g"]]
+    assert sink.max_active == 1
+
+
+@pytest.mark.asyncio
+async def test_full_queue_drops_the_newest_events_and_logs_once(monkeypatch, caplog):
+    import mcpsignals.buffer as buffer_module
+
+    monkeypatch.setattr(buffer_module, "MAX_QUEUE_SIZE", 3)
+    sink = BlockingSink()
+    buffer = EventBuffer([sink], buffer_size=1, flush_interval_s=None)
+    await buffer.add(make_event("inflight"))
+    await asyncio.wait_for(sink.started.wait(), timeout=1)
+
+    with caplog.at_level(logging.WARNING, logger="mcpsignals"):
+        for name in "abcde":
+            await buffer.add(make_event(name))
+    assert len([r for r in caplog.records if "queue is full" in r.getMessage()]) == 1
+
+    sink.release.set()
+    await buffer.flush()
+    assert sum(sink.batches, []) == ["inflight", "a", "b", "c"]
+
+    await buffer.add(make_event("later"))  # accepts events again once there is room
+    await buffer.flush()
+    assert sink.batches[-1] == ["later"]
+
+
+@pytest.mark.asyncio
+async def test_a_buffer_size_above_the_queue_limit_is_still_reached(monkeypatch):
+    import mcpsignals.buffer as buffer_module
+
+    monkeypatch.setattr(buffer_module, "MAX_QUEUE_SIZE", 3)
+    sink = RecordingSink()
+    buffer = EventBuffer([sink], buffer_size=5, flush_interval_s=None)
+    for name in "abcde":
+        await buffer.add(make_event(name))
+    await until(lambda: sink.batches)
+    assert len(sink.batches[0]) == 5
+
+
+@pytest.mark.asyncio
+async def test_flush_waits_for_the_write_in_progress_and_for_its_own_events():
+    sink = BlockingSink()
+    buffer = EventBuffer([sink], buffer_size=2, flush_interval_s=None)
+    for name in "abc":  # "a" and "b" start a write, "c" stays queued
+        await buffer.add(make_event(name))
+        await asyncio.sleep(0)
+    await asyncio.wait_for(sink.started.wait(), timeout=1)
+
+    flushes = [asyncio.create_task(buffer.flush()) for _ in range(2)]
+    await asyncio.sleep(0.01)
+    assert not any(task.done() for task in flushes)
+
+    sink.release.set()
+    await asyncio.wait_for(asyncio.gather(*flushes), timeout=1)
+    assert sum(sink.batches, []) == ["a", "b", "c"]
+
+
+@pytest.mark.asyncio
+async def test_cancelling_flush_does_not_abort_the_write():
+    sink = BlockingSink()
+    buffer = EventBuffer([sink], buffer_size=100, flush_interval_s=None)
+    await buffer.add(make_event("a"))
+    flush = asyncio.create_task(buffer.flush())
+    await asyncio.wait_for(sink.started.wait(), timeout=1)
+
+    flush.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await flush
+    sink.release.set()
+    await until(lambda: sink.batches)
+    assert sink.batches == [["a"]]
+
+
+@pytest.mark.asyncio
+async def test_a_slow_sink_does_not_hold_back_or_repeat_on_a_fast_one():
+    slow, fast = BlockingSink(), RecordingSink()
+    buffer = EventBuffer([slow, fast], buffer_size=1, flush_interval_s=None)
+    await buffer.add(make_event("a"))
+    await until(lambda: fast.batches)
+
+    slow.release.set()
+    await buffer.flush()
+    assert slow.batches == [["a"]]
+    assert len(fast.batches) == 1
+
+
+def run_script(body: str) -> list[str]:
+    """Run `body` in a fresh interpreter, to exercise a real process exit.
+    Returns its stdout lines."""
+    prelude = """
+import asyncio
+from mcpsignals.buffer import EventBuffer
+from mcpsignals.events import ToolCallEvent
+
+class SlowSink:
+    def __init__(self, delay=0.2):
+        self.delay = delay
+        self.loop = None
+
+    async def write(self, events):
+        # Like an asyncpg pool: usable only on the loop that first used it.
+        self.loop = self.loop or asyncio.get_running_loop()
+        assert self.loop is asyncio.get_running_loop(), "sink used on another loop"
+        await asyncio.sleep(self.delay)
+        for event in events:
+            print(event.tool_name, flush=True)
+
+def event(name):
+    return ToolCallEvent(tool_name=name, server_name="s")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", prelude + body], capture_output=True, text=True, timeout=30
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    return result.stdout.split()
+
+
+def test_exit_during_a_write_delivers_the_batch_and_the_queue():
+    assert run_script("""
+async def main():
+    buffer = EventBuffer([SlowSink()], buffer_size=2)
+    for name in "abc":
+        await buffer.add(event(name))
+        await asyncio.sleep(0.01)
+
+asyncio.run(main())
+""") == ["a", "b", "c"]

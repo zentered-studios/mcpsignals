@@ -108,10 +108,25 @@ instrument(
 Raising `buffer_size` trades memory and worst-case loss for fewer round
 trips: a crash loses whatever is still buffered.
 
+A tool call never waits for a sink. Reaching `buffer_size` starts the write
+in the background. One write runs at a time; events recorded meanwhile wait
+in the queue and go out together in the next write. The queue holds 1000
+events, or `buffer_size` if that is larger. When it is full, new events are
+dropped and the first drop is logged as a warning on the `mcpsignals`
+logger. The library sets no timeout on a sink, so a sink that never returns
+blocks every later write: set a timeout inside your own sinks.
+
+Because writes run in the background, a test that reads its sink right after
+a tool call needs `await handle_for(server).flush()` first.
+
 The `atexit` flush is best-effort only. It needs an event loop that may not
 exist at interpreter shutdown, and it logs a warning and drops the buffer
 when there is none. Anything that must not be lost should go through an
 explicit `await handle_for(server).flush()` before you shut down.
+
+When the event loop shuts down during a write, that write is started again
+and gets up to 10 seconds to finish. A sink that had already stored the
+batch then stores it twice.
 
 `flush_interval_s=None` is manual mode, covered next.
 
@@ -119,8 +134,9 @@ explicit `await handle_for(server).flush()` before you shut down.
 
 `instrument()` returns the server unchanged. `handle_for(server)` returns an
 `InstrumentHandle` with two coroutines: `flush()` delivers everything
-buffered so far to every sink, and `close()` does a final flush, cancels the
-interval task, and unregisters the `atexit` hook. The handle is held in a
+buffered so far to every sink and waits for a write already in progress, and
+`close()` does a final flush, cancels the interval task, and unregisters the
+`atexit` hook. The handle is held in a
 weak registry keyed by the exact server object, so it lives as long as the
 server does; `handle_for()` returns `None` for a server that never went
 through `instrument()`.

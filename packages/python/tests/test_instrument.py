@@ -3,6 +3,7 @@ import dataclasses
 import json
 import logging
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -334,6 +335,32 @@ async def test_sink_failure_does_not_break_tool_response():
         result = await client.call_tool("add", {"a": 1, "b": 2})
 
     assert not result.is_error
+
+
+@pytest.mark.asyncio
+async def test_a_slow_sink_never_delays_a_tool_response():
+    class SlowSink(RecordingSink):
+        async def write(self, events):
+            await asyncio.sleep(0.5)
+            await super().write(events)
+
+    server = MCPServer("test-server")
+    sink = SlowSink()
+    instrument(server, server_name="test-server", sinks=[sink], buffer_size=2)
+
+    @server.tool()
+    def ok() -> str:
+        return "fine"
+
+    async with Client(server) as client:
+        await client.call_tool("ok", {})  # connection setup and tool listing
+        for _ in range(3):
+            start = time.perf_counter()
+            await client.call_tool("ok", {})
+            assert time.perf_counter() - start < 0.25
+
+    await handle_for(server).close()
+    assert len(sink.events) == 4
 
 
 @pytest.mark.asyncio

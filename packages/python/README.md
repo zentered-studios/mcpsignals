@@ -57,6 +57,17 @@ Off by default: no tool arguments are recorded unless you opt in with
 value types** are recorded, never values. See the root README's redaction
 section before enabling this in anything handling real user data.
 
+Redaction covers `arguments` only. `error_message` is recorded as is, up to
+2000 characters, whether or not `capture_arguments` is on:
+
+- the text of every `isError` result, including the message of a `ToolError`
+- the message of an `MCPError`
+- on a low-level `Server`, the message of any exception a handler raises
+
+On `MCPServer`, any other exception is recorded as `Error executing tool
+<name>` without its message. Keep personal data and secrets out of these
+messages, or remove them in your own sink before it writes the event.
+
 ## Identity: `user_id` and `org_id`
 
 `resolve_identity` is the only thing that ever fills in `user_id` and

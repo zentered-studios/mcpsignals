@@ -8,8 +8,13 @@ asyncio task, one batch at a time, so a slow sink never delays a tool call.
 Events that arrive during a write wait in the queue and go out together in
 the next one. The queue is bounded: see `MAX_QUEUE_SIZE`.
 
-Pass `flush_interval_s=None` for manual mode: no interval task, no `atexit`
-hook, the caller flushes explicitly (via `handle_for(server).flush()`).
+A buffer is kept alive only while it holds events: by its interval task,
+which ends after one flush, and by `_undelivered`, which the `atexit` hook
+reads. An idle buffer is freed with the server it belongs to.
+
+Pass `flush_interval_s=None` for manual mode: no interval task, nothing
+flushed at exit, the caller flushes explicitly (via
+`handle_for(server).flush()`).
 """
 
 import asyncio
@@ -36,6 +41,35 @@ SHUTDOWN_TIMEOUT_S = 10.0
 #: alive after its buffer is discarded.
 _write_tasks: set[asyncio.Task] = set()
 
+#: Buffers holding events that must still be written if the process exits now.
+#: Manual-mode and stopped buffers are never in here.
+_undelivered: set["EventBuffer"] = set()
+
+
+def _flush_at_exit() -> None:
+    buffers = list(_undelivered)
+    if not buffers:
+        return
+
+    async def drain_all() -> None:
+        await asyncio.gather(*(buffer._drain() for buffer in buffers))
+
+    # Best-effort only: the loop the sinks were used on is gone, and there is
+    # no guarantee a new one can run at interpreter shutdown. Callers that
+    # need a guaranteed flush should `await handle_for(server).flush()` (or
+    # `.close()`) explicitly before shutting down.
+    drain = drain_all()
+    try:
+        asyncio.run(drain)
+    except RuntimeError:
+        drain.close()
+        logger.warning(
+            "mcpsignals: %d buffered event(s) dropped at exit (no event loop available "
+            "to flush) - call `await handle_for(server).flush()` explicitly before "
+            "shutdown for a guarantee",
+            sum(buffer._undelivered_count() for buffer in buffers),
+        )
+
 
 class EventBuffer:
     def __init__(
@@ -58,27 +92,48 @@ class EventBuffer:
         self._warned_full = False
         self._interval_task: asyncio.Task | None = None
         # Manual mode (`flush_interval_s=None`) never starts the interval task
-        # and never registers the atexit hook. `stop()` flips this too, so a
-        # later `add()` cannot silently restart the task.
+        # and never flushes at exit. `stop()` flips this too, so a later
+        # `add()` cannot silently restart the task.
         self._stopped = flush_interval_s is None
         if flush_interval_s is not None:
-            atexit.register(self._atexit_flush)
+            # One hook for all buffers. Registering it again moves it to the
+            # end: exit hooks run last-in first-out, so it runs before any
+            # hook the host registered earlier, such as closing a sink's pool.
+            atexit.unregister(_flush_at_exit)
+            atexit.register(_flush_at_exit)
 
     def _ensure_interval_task(self) -> None:
-        # Started lazily on first event, from inside a running event loop -
-        # constructing EventBuffer itself must not require a loop to exist yet.
-        if self._stopped or self._interval_task is not None:
+        # Started by an event, from inside a running event loop - constructing
+        # EventBuffer itself must not require a loop to exist yet.
+        if self._stopped:
             return
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
-        self._interval_task = loop.create_task(self._interval_loop())
+        task = self._interval_task
+        # A task left behind by an earlier loop will never fire.
+        if task is None or task.done() or task.get_loop() is not loop:
+            self._interval_task = loop.create_task(self._flush_after_interval())
 
-    async def _interval_loop(self) -> None:
-        while True:
+    async def _flush_after_interval(self) -> None:
+        try:
             await asyncio.sleep(self._flush_interval_s)  # type: ignore[arg-type]
-            await self.flush()
+        except asyncio.CancelledError:
+            if self._stopped:
+                raise
+            # Not cancelled by stop(), so the loop is shutting down (see
+            # `_write`). Deliver here rather than at exit: a sink's connection
+            # pool usually works only on the loop that opened it.
+            current = self._current_write()
+            if current is not None:
+                await asyncio.wait([current])
+            if self._undelivered_count():
+                await self._drain()
+            return
+        # Cleared first, so an event added during the flush starts a new one.
+        self._interval_task = None
+        await self.flush()
 
     async def add(self, event: Event) -> None:
         """Queue `event`. Never waits for a sink."""
@@ -93,6 +148,8 @@ class EventBuffer:
                 )
             return
         self._events.append(event)
+        if not self._stopped:
+            _undelivered.add(self)
         self._write_if_threshold_reached()
 
     async def flush(self) -> None:
@@ -112,8 +169,8 @@ class EventBuffer:
             await asyncio.wait([current])
 
     def stop(self) -> None:
-        """Cancel the interval task (if one is running) and unregister the
-        atexit hook. Safe to call in manual mode, and safe to call twice.
+        """Cancel the interval task (if one is running) and give up the flush
+        at exit. Safe to call in manual mode, and safe to call twice.
         Does not flush, and leaves a write in progress untouched: use
         `close()` for a final flush plus stop.
         """
@@ -121,9 +178,7 @@ class EventBuffer:
         if self._interval_task is not None:
             self._interval_task.cancel()
             self._interval_task = None
-        # No-op when the hook was never registered (manual mode, or an
-        # earlier stop() already removed it).
-        atexit.unregister(self._atexit_flush)
+        _undelivered.discard(self)
 
     async def close(self) -> None:
         """`stop()`, wait for the interval task to settle, then a final
@@ -161,7 +216,7 @@ class EventBuffer:
             if self._current_write() is None:
                 self._start_write()
         except RuntimeError:
-            # No running asyncio loop: the events stay queued for the atexit flush.
+            # No running asyncio loop: the events stay queued for the flush at exit.
             return
 
     def _start_write(self) -> asyncio.Task:
@@ -210,6 +265,8 @@ class EventBuffer:
         # only when a sink raised CancelledError by itself: that batch is
         # dropped like any other failed one.
         self._unwritten = [[] for _ in self._sinks]
+        if not self._events:
+            _undelivered.discard(self)
 
     async def _write_to_sink(self, index: int) -> None:
         sink, batch = self._sinks[index], self._unwritten[index]
@@ -223,22 +280,3 @@ class EventBuffer:
                 self._warned_sinks.add(sink_id)
                 logger.error("mcpsignals: sink %r failed, dropping batch: %s", sink, exc)
         self._unwritten[index] = []
-
-    def _atexit_flush(self) -> None:
-        if not self._undelivered_count():
-            return
-        # Best-effort only: there is no guarantee a loop is available to
-        # await a real flush at interpreter shutdown. Callers that need a
-        # guaranteed flush should `await handle_for(server).flush()` (or
-        # `.close()`) explicitly before shutting down.
-        drain = self._drain()
-        try:
-            asyncio.run(drain)
-        except RuntimeError:
-            drain.close()
-            logger.warning(
-                "mcpsignals: %d buffered event(s) dropped at exit (no event loop available "
-                "to flush) - call `await handle_for(server).flush()` explicitly before "
-                "shutdown for a guarantee",
-                self._undelivered_count(),
-            )

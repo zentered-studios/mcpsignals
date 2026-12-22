@@ -537,11 +537,8 @@ async def test_manual_mode_has_no_interval_task_and_no_atexit_hook(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_handle_close_flushes_cancels_task_unregisters_atexit(monkeypatch):
+async def test_handle_close_flushes_cancels_task_and_leaves_nothing_for_exit():
     import mcpsignals.buffer as buffer_module
-
-    unregistered: list = []
-    monkeypatch.setattr(buffer_module.atexit, "unregister", lambda fn: unregistered.append(fn))
 
     server = MCPServer("test-server")
     sink = RecordingSink()
@@ -564,7 +561,7 @@ async def test_handle_close_flushes_cancels_task_unregisters_atexit(monkeypatch)
     assert len(sink.events) == 1
     assert task.cancelled()
     assert handle._buffer._interval_task is None
-    assert unregistered == [handle._buffer._atexit_flush]
+    assert handle._buffer not in buffer_module._undelivered
 
     await handle.close()  # second close must not raise
     assert len(sink.events) == 1

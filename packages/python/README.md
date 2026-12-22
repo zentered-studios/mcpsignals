@@ -92,8 +92,8 @@ client untouched.
 
 Events are batched in memory rather than written one per call.
 `buffer_size` (default 20) flushes after that many events;
-`flush_interval_s` (default 5.0) flushes on a timer. Whichever comes first
-wins, plus a best-effort `atexit` flush.
+`flush_interval_s` (default 5.0) flushes that many seconds after the first
+event. Whichever comes first wins, plus a best-effort flush at exit.
 
 ```python
 instrument(
@@ -119,14 +119,16 @@ blocks every later write: set a timeout inside your own sinks.
 Because writes run in the background, a test that reads its sink right after
 a tool call needs `await handle_for(server).flush()` first.
 
-The `atexit` flush is best-effort only. It needs an event loop that may not
-exist at interpreter shutdown, and it logs a warning and drops the buffer
-when there is none. Anything that must not be lost should go through an
-explicit `await handle_for(server).flush()` before you shut down.
+When the event loop shuts down cleanly (the end of `asyncio.run()` or
+`server.run()`), events still buffered are written on that loop, with up to
+10 seconds to finish. A write that was in progress is started again, so a
+sink that had already stored the batch stores it twice.
 
-When the event loop shuts down during a write, that write is started again
-and gets up to 10 seconds to finish. A sink that had already stored the
-batch then stores it twice.
+Events left after that are written from an `atexit` hook on a new event
+loop. This is best-effort only: a sink whose connection pool belongs to the
+old loop fails there, and the hook logs a warning and drops the events when
+it cannot run a loop. Anything that must not be lost should go through an
+explicit `await handle_for(server).flush()` before you shut down.
 
 `flush_interval_s=None` is manual mode, covered next.
 
@@ -135,11 +137,10 @@ batch then stores it twice.
 `instrument()` returns the server unchanged. `handle_for(server)` returns an
 `InstrumentHandle` with two coroutines: `flush()` delivers everything
 buffered so far to every sink and waits for a write already in progress, and
-`close()` does a final flush, cancels the interval task, and unregisters the
-`atexit` hook. The handle is held in a
-weak registry keyed by the exact server object, so it lives as long as the
-server does; `handle_for()` returns `None` for a server that never went
-through `instrument()`.
+`close()` does a final flush, cancels the interval task, and gives up the
+flush at exit. The handle is held in a weak registry keyed by the exact
+server object, so it lives as long as the server does; `handle_for()`
+returns `None` for a server that never went through `instrument()`.
 
 On a long-lived process, ignore the handle: the interval task and the
 `atexit` hook flush for you. Neither is reliable on a request-scoped host
@@ -176,10 +177,9 @@ async def handle_request(request):
 
 Call `close()` instead of `flush()` when the server is done for good: at the
 end of a test, or when a per-request server is discarded. In the default
-interval mode, `close()` is also what stops the interval task and removes the
-`atexit` hook, so a test suite that instruments many servers does not
-accumulate either. Both `flush()` and `close()` are safe to await more than
-once.
+interval mode a server discarded without `close()` keeps its buffer in memory
+until its last events are flushed, at most `flush_interval_s` plus the write.
+Both `flush()` and `close()` are safe to await more than once.
 
 ## `session_id`
 

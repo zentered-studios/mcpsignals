@@ -193,7 +193,7 @@ def instrument(
 
     `handle_for(server)` then returns an `InstrumentHandle` with `flush()`
     and `close()`. Pass `flush_interval_s=None` for manual mode: no interval
-    task and no atexit hook, so the host flushes explicitly through the
+    task and no flush at exit, so the host flushes explicitly through the
     handle (request-scoped runtimes, tests, per-request servers).
     """
     active_sinks: list[Sink] = list(sinks) if sinks else [ConsoleSink()]

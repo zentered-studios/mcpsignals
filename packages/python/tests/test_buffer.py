@@ -1,8 +1,11 @@
 import asyncio
+import gc
 import logging
 import subprocess
 import sys
+import weakref
 
+import mcpsignals.buffer as buffer_module
 import pytest
 from mcpsignals.buffer import EventBuffer
 from mcpsignals.events import ToolCallEvent
@@ -118,8 +121,6 @@ async def test_one_sink_failing_does_not_block_another():
 
 @pytest.mark.asyncio
 async def test_manual_mode_starts_no_interval_task_and_registers_no_atexit(monkeypatch):
-    import mcpsignals.buffer as buffer_module
-
     registered: list = []
     monkeypatch.setattr(buffer_module.atexit, "register", lambda fn, *a, **k: registered.append(fn))
 
@@ -129,43 +130,30 @@ async def test_manual_mode_starts_no_interval_task_and_registers_no_atexit(monke
 
     assert buffer._interval_task is None
     assert registered == []
+    assert buffer not in buffer_module._undelivered
     assert sink.batches == []  # nothing flushes on its own in manual mode
     await buffer.flush()
     assert len(sink.batches) == 1
 
 
 @pytest.mark.asyncio
-async def test_interval_mode_registers_atexit_once(monkeypatch):
-    import mcpsignals.buffer as buffer_module
-
-    registered: list = []
-    monkeypatch.setattr(buffer_module.atexit, "register", lambda fn, *a, **k: registered.append(fn))
-
-    buffer = EventBuffer([RecordingSink()], buffer_size=100, flush_interval_s=999)
-    assert registered == [buffer._atexit_flush]
-
-
-@pytest.mark.asyncio
-async def test_stop_cancels_interval_task_and_unregisters_atexit(monkeypatch):
-    import mcpsignals.buffer as buffer_module
-
-    unregistered: list = []
-    monkeypatch.setattr(buffer_module.atexit, "unregister", lambda fn: unregistered.append(fn))
-
+async def test_stop_cancels_the_interval_task_and_leaves_nothing_for_exit():
     buffer = EventBuffer([RecordingSink()], buffer_size=100, flush_interval_s=999)
     await buffer.add(make_event("a"))
     task = buffer._interval_task
     assert task is not None
+    assert buffer in buffer_module._undelivered
 
     buffer.stop()
     await asyncio.sleep(0)
     assert task.cancelled()
     assert buffer._interval_task is None
-    assert unregistered == [buffer._atexit_flush]
+    assert buffer not in buffer_module._undelivered
 
     # A later add() must not silently restart the interval task.
     await buffer.add(make_event("b"))
     assert buffer._interval_task is None
+    assert buffer not in buffer_module._undelivered
 
 
 @pytest.mark.asyncio
@@ -283,8 +271,6 @@ async def test_events_added_during_a_write_go_out_in_one_following_write():
 
 @pytest.mark.asyncio
 async def test_full_queue_drops_the_newest_events_and_logs_once(monkeypatch, caplog):
-    import mcpsignals.buffer as buffer_module
-
     monkeypatch.setattr(buffer_module, "MAX_QUEUE_SIZE", 3)
     sink = BlockingSink()
     buffer = EventBuffer([sink], buffer_size=1, flush_interval_s=None)
@@ -307,8 +293,6 @@ async def test_full_queue_drops_the_newest_events_and_logs_once(monkeypatch, cap
 
 @pytest.mark.asyncio
 async def test_a_buffer_size_above_the_queue_limit_is_still_reached(monkeypatch):
-    import mcpsignals.buffer as buffer_module
-
     monkeypatch.setattr(buffer_module, "MAX_QUEUE_SIZE", 3)
     sink = RecordingSink()
     buffer = EventBuffer([sink], buffer_size=5, flush_interval_s=None)
@@ -365,7 +349,7 @@ async def test_a_slow_sink_does_not_hold_back_or_repeat_on_a_fast_one():
     assert len(fast.batches) == 1
 
 
-def run_script(body: str) -> list[str]:
+def run_script(body: str, expect_stderr: str = "") -> list[str]:
     """Run `body` in a fresh interpreter, to exercise a real process exit.
     Returns its stdout lines."""
     prelude = """
@@ -393,7 +377,7 @@ def event(name):
         [sys.executable, "-c", prelude + body], capture_output=True, text=True, timeout=30
     )
     assert result.returncode == 0, result.stderr
-    assert result.stderr == ""
+    assert expect_stderr in result.stderr if expect_stderr else result.stderr == ""
     return result.stdout.split()
 
 
@@ -407,3 +391,61 @@ async def main():
 
 asyncio.run(main())
 """) == ["a", "b", "c"]
+
+
+def test_exit_delivers_events_the_interval_had_not_flushed_yet():
+    # The buffer is unreachable by then, and the sink only works on its own loop.
+    delivered = run_script("""
+async def main():
+    sink = SlowSink()
+    await EventBuffer([sink], buffer_size=1).add(event("a"))
+    await asyncio.sleep(0.3)
+    for name in "bc":
+        await EventBuffer([sink]).add(event(name))
+
+asyncio.run(main())
+""")
+    assert sorted(delivered) == ["a", "b", "c"]
+
+
+def test_atexit_delivers_events_left_behind_by_a_loop_that_was_never_shut_down():
+    delivered = run_script(
+        """
+loop = asyncio.new_event_loop()
+for name in "abc":
+    loop.run_until_complete(EventBuffer([SlowSink()]).add(event(name)))
+""",
+        expect_stderr="Task was destroyed but it is pending",
+    )
+    assert sorted(delivered) == ["a", "b", "c"]
+
+
+@pytest.mark.asyncio
+async def test_discarded_buffers_are_released():
+    unused = [weakref.ref(EventBuffer([RecordingSink()])) for _ in range(500)]
+    gc.collect()
+    assert sum(ref() is not None for ref in unused) == 0
+
+    sink = RecordingSink()
+    used = []
+    for _ in range(500):
+        buffer = EventBuffer([sink], flush_interval_s=0.05)
+        await buffer.add(make_event())
+        used.append(weakref.ref(buffer))
+    del buffer
+    await until(lambda: len(sink.batches) == 500)  # flushed by the interval, then let go
+    await asyncio.sleep(0.05)
+    gc.collect()
+    assert sum(ref() is not None for ref in used) == 0
+
+
+def test_a_buffer_keeps_flushing_on_its_interval_across_event_loops():
+    sink = RecordingSink()
+    buffer = EventBuffer([sink], buffer_size=100, flush_interval_s=0.01)
+
+    async def one_request(name):
+        await buffer.add(make_event(name))
+        await until(lambda: sink.batches and sink.batches[-1][0].tool_name == name)
+
+    asyncio.run(one_request("a"))
+    asyncio.run(one_request("b"))

@@ -18,7 +18,7 @@ class InstrumentHandle:
     """Returned by `handle_for(server)` for a server that went through
     `instrument()`. `flush()` delivers everything buffered so far to every
     sink; `close()` does a final flush, cancels the interval task, and
-    unregisters the atexit hook. Both are safe to await more than once.
+    gives up the flush at exit. Both are safe to await more than once.
     """
 
     def __init__(self, buffer: EventBuffer):
@@ -33,7 +33,7 @@ class InstrumentHandle:
 
     async def close(self) -> None:
         """Final flush, then stop: cancel the interval task if one is
-        running and unregister the atexit hook. Call this when the server
+        running and give up the flush at exit. Call this when the server
         is done for good - at the end of a test, or when a per-request
         server is discarded. Idempotent.
         """

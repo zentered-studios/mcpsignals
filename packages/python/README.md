@@ -38,10 +38,10 @@ definitions makes no difference. The Node.js package differs here: it reads
 tool annotations and intent capture from wrapping `registerTool`, so it has
 to run before any tool is registered.
 
-With no sink configured it writes JSON lines to stdout. On a stdio
-transport pass `sinks=[ConsoleSink(stream=sys.stderr)]`, because the MCP
-spec reserves stdout for protocol messages. To write to your own database
-instead:
+With no sink configured it writes JSON lines to the console: to stderr on a
+stdio transport, because the MCP spec reserves stdout for protocol messages,
+and to stdout over HTTP. Pass `sinks=[ConsoleSink(stream=...)]` to pick one
+stream for both. To write to your own database instead:
 
 ```python
 from mcpsignals import instrument

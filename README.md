@@ -208,12 +208,13 @@ DDL only. To write to ClickHouse, implement the `Sink` interface yourself.
 
 Node.js imports these from `mcpsignals`, Python from `mcpsignals.sinks`;
 install only the dependency for the sink you use. `console` writes JSON
-lines to stdout by default and is what Python uses when you pass no `sinks`
-at all. On a stdio transport it must write to stderr instead. The
+lines and is what Python uses when you pass no `sinks` at all. On a stdio
+transport it must write to stderr. The
 [MCP spec](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio)
 says: "The server MUST NOT write anything to its `stdout` that is not a valid
 MCP message" and "The server MAY write UTF-8 strings to `stderr` for any
-logging purposes." Pass the stream explicitly:
+logging purposes." Node.js writes to stdout by default, so pass the stream
+explicitly:
 
 ```ts
 instrument(server, {
@@ -222,15 +223,9 @@ instrument(server, {
 });
 ```
 
-```python
-import sys
-from mcpsignals.sinks import ConsoleSink
-
-instrument(server, server_name="my-server", sinks=[ConsoleSink(stream=sys.stderr)])
-```
-
-The default stays stdout so HTTP servers and log collectors that read
-stdout keep working unchanged.
+Python picks the stream per call: stderr on stdio, stdout over HTTP. HTTP
+servers and log collectors that read stdout keep working unchanged in both
+packages. `ConsoleSink(stream=...)` overrides it.
 
 Postgres, BigQuery, and D1 write the tables in
 [`schema/events.md`](schema/events.md). OTLP emits one span per tool call

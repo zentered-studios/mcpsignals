@@ -2,24 +2,43 @@ import io
 import json
 from datetime import datetime, timezone
 
+import pytest
 from mcpsignals.events import ToolCallEvent
 from mcpsignals.sinks import ConsoleSink
 
 
-def make_event(tool_name="t") -> ToolCallEvent:
+def make_event(tool_name="t", transport=None) -> ToolCallEvent:
     return ToolCallEvent(
         tool_name=tool_name,
         server_name="s",
+        transport=transport,
         ts=datetime(2026, 9, 16, 12, 0, 0, tzinfo=timezone.utc),
     )
 
 
-async def test_writes_to_sys_stdout_by_default(capsys):
-    await ConsoleSink().write([make_event("a")])
+@pytest.mark.parametrize("transport", ["stdio", None])
+async def test_writes_to_sys_stderr_by_default(capsys, transport):
+    await ConsoleSink().write([make_event("a", transport)])
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert json.loads(captured.err)["tool_name"] == "a"
+
+
+async def test_writes_http_calls_to_sys_stdout_by_default(capsys):
+    await ConsoleSink().write([make_event("a", "http")])
 
     captured = capsys.readouterr()
     assert captured.err == ""
     assert json.loads(captured.out)["tool_name"] == "a"
+
+
+async def test_an_explicit_stream_gets_every_transport():
+    stream = io.StringIO()
+
+    await ConsoleSink(stream=stream).write([make_event("a", "http"), make_event("b", "stdio")])
+
+    assert len(stream.getvalue().splitlines()) == 2
 
 
 async def test_writes_to_the_configured_stream_and_not_to_stdout(capsys):

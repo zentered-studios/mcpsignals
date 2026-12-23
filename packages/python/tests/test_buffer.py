@@ -98,7 +98,7 @@ async def test_flushes_on_interval():
     buffer = EventBuffer([sink], buffer_size=100, flush_interval_s=0.05)
 
     await buffer.add(make_event("a"))
-    await asyncio.sleep(0.15)
+    await until(lambda: sink.batches)
     assert len(sink.batches) == 1
 
 
@@ -151,7 +151,7 @@ async def test_stop_cancels_the_interval_task_and_leaves_nothing_for_exit():
     assert flushes_at_exit(buffer)
 
     buffer.stop()
-    await asyncio.sleep(0)
+    await asyncio.wait([task])
     assert task.cancelled()
     assert buffer._interval_task is None
     assert not flushes_at_exit(buffer)
@@ -403,6 +403,21 @@ def test_event_loops_in_several_threads_store_each_event_once():
     for thread in threads:
         thread.join()
     assert sorted(stored) == ["a", "b", "c", "d"]
+
+
+def test_each_event_loop_keeps_one_interval_task():
+    buffer = EventBuffer([RecordingSink()], buffer_size=1000, flush_interval_s=999)
+    loops = [asyncio.new_event_loop() for _ in range(2)]
+    for _ in range(10):  # the loops take turns, both stay open
+        for loop in loops:
+            loop.run_until_complete(buffer.add(make_event()))
+    assert [len(asyncio.all_tasks(loop)) for loop in loops] == [1, 1]
+
+    buffer.stop()
+    for loop in loops:
+        loop.run_until_complete(asyncio.sleep(0.001))
+        assert not asyncio.all_tasks(loop)
+        loop.close()
 
 
 def test_loop_shutdown_gives_a_stuck_sink_one_timeout(monkeypatch):

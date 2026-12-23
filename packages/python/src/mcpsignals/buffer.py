@@ -20,6 +20,7 @@ flushed at exit, the caller flushes explicitly (via
 
 import asyncio
 import atexit
+import contextlib
 import logging
 from collections.abc import Sequence
 
@@ -141,17 +142,23 @@ class _SinkQueue:
             # used up its time there, it does not get a second round.
             if not current.cancelled() and current.result() is False:
                 return
-        if self._queued:
-            await self.drain()
+        await self.drain()
 
     async def drain(self) -> bool:
         """The last write before an event loop or the process goes away.
         Returns False if the sink did not finish in time; its events are then
         queued again."""
         task = asyncio.current_task()
-        self._writes[task] = batch = self._take()
+        batch = self._take()
+        if not batch:
+            self._finished(task)
+            return True
+        self._writes[task] = batch
         try:
-            await asyncio.wait_for(self._send(batch), SHUTDOWN_TIMEOUT_S)
+            # gather() for the same reason as in `_write`.
+            await asyncio.wait_for(
+                asyncio.gather(self._call_sink(batch), return_exceptions=True), SHUTDOWN_TIMEOUT_S
+            )
         except asyncio.TimeoutError:
             self._requeue(task)
             logger.warning(
@@ -213,14 +220,21 @@ class _SinkQueue:
 
     async def _write(self, batch: list[Event]) -> bool:
         task = asyncio.current_task()
+        call = asyncio.ensure_future(self._call_sink(batch))
         try:
-            await self._send(batch)
+            # Through gather(), a CancelledError that the sink raises by itself
+            # is a failed batch like any other. Only a cancel of this task
+            # gets out, after the sink call has ended.
+            await asyncio.gather(call, return_exceptions=True)
         except asyncio.CancelledError:
             # Nothing in this package cancels a write, so the loop is shutting
-            # down: `asyncio.run` cancels every task, then waits for them. The
-            # batch is written again, because there is no way to tell whether
-            # the sink had already stored it.
-            self._requeue(task)
+            # down: `asyncio.run` cancels every task, then waits for them.
+            if call.done() and not call.cancelled():
+                self._writes.pop(task, None)  # the sink finished all the same
+            else:
+                # Written again, because there is no way to tell whether the
+                # sink had already stored it.
+                self._requeue(task)
             return await self.drain()
         self._finished(task)
         return True
@@ -231,18 +245,13 @@ class _SinkQueue:
             _undelivered.discard(self)
         self._write_if_needed()
 
-    async def _send(self, batch: list[Event]) -> None:
-        # Through gather(), a CancelledError that the sink raises by itself is
-        # a failed batch like any other. Only a cancel of this task gets out.
-        await asyncio.gather(self._call_sink(batch), return_exceptions=True)
-
     async def _call_sink(self, batch: list[Event]) -> None:
         try:
             await self._sink.write(batch)
         except Exception as exc:  # noqa: BLE001 - a sink must never break the host server
             if not self._warned_failure:
                 self._warned_failure = True
-                logger.error("mcpsignals: sink %r failed, dropping batch: %s", self._sink, exc)
+                logger.error("mcpsignals: sink %r failed, dropping batch: %r", self._sink, exc)
 
 
 class EventBuffer:
@@ -257,7 +266,8 @@ class EventBuffer:
             for sink in sinks
         ]
         self._flush_interval_s = flush_interval_s
-        self._interval_task: asyncio.Task | None = None
+        # One per event loop: a server can be used from several at once.
+        self._interval_tasks: dict[asyncio.AbstractEventLoop, asyncio.Task] = {}
         # Manual mode (`flush_interval_s=None`) never starts the interval task
         # and never flushes at exit. `stop()` flips this too, so a later
         # `add()` cannot silently restart the task.
@@ -278,10 +288,18 @@ class EventBuffer:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
-        task = self._interval_task
-        # A task left behind by an earlier loop will never fire.
-        if task is None or task.done() or task.get_loop() is not loop:
-            self._interval_task = loop.create_task(self._flush_after_interval())
+        task = self._interval_tasks.get(loop)
+        if task is None or task.done():
+            # A task left behind by a closed loop will never fire.
+            for other in list(self._interval_tasks):
+                if other.is_closed():
+                    self._interval_tasks.pop(other, None)
+            self._interval_tasks[loop] = loop.create_task(self._flush_after_interval())
+
+    @property
+    def _interval_task(self) -> asyncio.Task | None:
+        """The interval task of the running loop, if there is one."""
+        return self._interval_tasks.get(asyncio.get_running_loop())
 
     async def _flush_after_interval(self) -> None:
         try:
@@ -293,11 +311,11 @@ class EventBuffer:
             # `_SinkQueue._write`). Deliver here rather than at exit: a sink's
             # connection pool usually works only on the loop that opened it.
             await asyncio.gather(*(queue.finish() for queue in self._queues))
+            self._interval_tasks.pop(asyncio.get_running_loop(), None)
             return
         # Does not wait for the writes: with a sink that hangs, every interval
         # would add another waiting task.
-        if self._interval_task is asyncio.current_task():
-            self._interval_task = None
+        self._interval_tasks.pop(asyncio.get_running_loop(), None)
         for queue in self._queues:
             queue.write_soon()
 
@@ -315,22 +333,25 @@ class EventBuffer:
         await asyncio.gather(*(queue.flush() for queue in self._queues))
 
     def stop(self) -> None:
-        """Cancel the interval task (if one is running) and give up the flush
+        """Cancel the interval tasks (if any are running) and give up the flush
         at exit. Safe to call in manual mode, and safe to call twice.
         Does not flush, and leaves a write in progress untouched: use
         `close()` for a final flush plus stop.
         """
         self._stopped = True
-        if self._interval_task is not None:
-            self._interval_task.cancel()
-            self._interval_task = None
+        for loop, task in list(self._interval_tasks.items()):
+            # The loop may be running in another thread. If it is closed, the
+            # task will never run anyway.
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(task.cancel)
+        self._interval_tasks.clear()
         for queue in self._queues:
             queue.give_up_exit()
 
     async def close(self) -> None:
         """`stop()`, wait for the interval task to settle, then a final
         `flush()`, which also waits for a write in progress. Nothing is left
-        running on the loop and no batch is dropped. Idempotent.
+        running on this loop and no batch is dropped. Idempotent.
         """
         task = self._interval_task
         self.stop()

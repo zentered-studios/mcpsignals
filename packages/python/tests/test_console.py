@@ -33,23 +33,16 @@ async def test_writes_http_calls_to_sys_stdout_by_default(capsys):
     assert json.loads(captured.out)["tool_name"] == "a"
 
 
-async def test_an_explicit_stream_gets_every_transport():
+async def test_an_explicit_stream_gets_every_transport(capsys):
     stream = io.StringIO()
 
     await ConsoleSink(stream=stream).write([make_event("a", "http"), make_event("b", "stdio")])
 
-    assert len(stream.getvalue().splitlines()) == 2
-
-
-async def test_writes_to_the_configured_stream_and_not_to_stdout(capsys):
-    stream = io.StringIO()
-
-    await ConsoleSink(stream=stream).write([make_event("a")])
-
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == ""
-    assert json.loads(stream.getvalue())["tool_name"] == "a"
+    lines = stream.getvalue().splitlines()
+    assert [json.loads(line)["tool_name"] for line in lines] == ["a", "b"]
 
 
 async def test_emits_one_json_line_per_event_with_iso_ts():

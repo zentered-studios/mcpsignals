@@ -4,6 +4,8 @@ import json
 import subprocess
 import sys
 
+import pytest
+
 QUICK_START = '''
 from mcp.server.mcpserver import MCPServer
 from mcpsignals import instrument
@@ -71,17 +73,11 @@ def _events(text: str) -> list[dict]:
     return [json.loads(line) for line in text.splitlines() if '"event_type"' in line]
 
 
-def test_quick_start_keeps_events_off_the_stdio_wire():
-    replies, rest, stderr = _run_session()
+# buffer_size=1 flushes during the session, the default flushes at shutdown.
+@pytest.mark.parametrize("options", ["", ", buffer_size=1"])
+def test_quick_start_keeps_events_off_the_stdio_wire(options):
+    replies, rest, stderr = _run_session(options)
 
     assert [reply["id"] for reply in replies] == [1, 2]
     assert rest == []  # nothing but MCP messages ever reaches stdout
-    assert [event["tool_name"] for event in _events(stderr)] == ["search"]
-
-
-def test_events_flushed_during_the_session_stay_off_the_wire_too():
-    replies, rest, stderr = _run_session(", buffer_size=1")
-
-    assert [reply["id"] for reply in replies] == [1, 2]
-    assert rest == []
     assert [event["tool_name"] for event in _events(stderr)] == ["search"]

@@ -128,8 +128,7 @@ class EventBuffer:
             current = self._current_write()
             if current is not None:
                 await asyncio.wait([current])
-            if self._undelivered_count():
-                await self._drain()
+            await self._drain()
             return
         # Cleared first, so an event added during the flush starts a new one.
         self._interval_task = None

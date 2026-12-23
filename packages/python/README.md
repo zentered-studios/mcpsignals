@@ -131,7 +131,8 @@ write. A queue holds 1000 events, or `buffer_size` if that is larger. When
 it is full, new events are dropped for that sink and the first drop is
 logged as a warning on the `mcpsignals` logger. The library sets no timeout
 on a sink. One that never returns gets no more events, and `flush()` and
-`close()` wait for it: set a timeout inside your own sinks.
+`close()` wait for it: set a timeout inside your own sinks. `PostgresSink`
+gives up on a write after 30 seconds.
 
 Because writes run in the background, a test that reads its sink right after
 a tool call needs `await handle_for(server).flush()` first.
@@ -174,8 +175,13 @@ instrument(server, server_name="my-server")
 server.run(transport="streamable-http")
 ```
 
-When you mount the server into Starlette or FastAPI, close it in the host
-app's lifespan after `session_manager.run()` ends, as in
+This works for `streamable-http` only. With `sse` the SDK enters this
+lifespan once per client connection, so the first client that leaves would
+stop the recording for all others.
+
+When you mount the server into Starlette or FastAPI, or use `sse`, close it
+in the host app's lifespan. With streamable HTTP do it after
+`session_manager.run()` ends, as in
 [`examples/python-starlette`](../../examples/python-starlette/server.py).
 
 `flush_interval_s=None` is manual mode, covered next.

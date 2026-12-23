@@ -177,7 +177,9 @@ included. That's why capture defaults off, and why turning it on doesn't
 mean "record everything":
 
 - Capture (`captureArguments` / `capture_arguments`) is **off by default**:
-  the `arguments` field is always null and no argument reaches a sink.
+  the `arguments` field is always null. An error message can still quote an
+  argument, and `error_message` is recorded as is: see
+  [what Python records](packages/python/README.md#argument-capture-and-redaction).
 - Turned on with no further configuration, you get **argument keys and value
   types only**. Each value becomes a `{"__type": ...}` marker. All three packages
   use the same JSON type names (`string`, `number`, `boolean`, `object`,

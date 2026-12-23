@@ -1,8 +1,12 @@
+import asyncio
 import io
 import json
+import os
+import time
 from datetime import datetime, timezone
 
 import pytest
+from mcpsignals.buffer import EventBuffer
 from mcpsignals.events import ToolCallEvent
 from mcpsignals.sinks import ConsoleSink
 
@@ -39,6 +43,37 @@ async def test_a_closed_stderr_does_not_send_events_to_stdout(capsys, monkeypatc
     await ConsoleSink().write([make_event("a", "stdio")])
 
     assert capsys.readouterr().out == ""
+
+
+async def test_a_stream_that_blocks_does_not_block_the_event_loop():
+    read_end, write_end = os.pipe()
+    big = make_event("x" * 1_000_000)  # more than any pipe buffer holds
+
+    with open(read_end) as reader, open(write_end, "w") as stream:
+        write = asyncio.create_task(ConsoleSink(stream=stream).write([big]))
+        await asyncio.sleep(0.05)  # would never return if write() blocked the loop
+        assert not write.done()
+
+        line = await asyncio.to_thread(reader.readline)
+        await write
+    assert json.loads(line)["tool_name"] == big.tool_name
+
+
+def test_a_write_cut_off_by_loop_shutdown_prints_each_line_once():
+    class SlowStream(io.StringIO):
+        def write(self, text):
+            time.sleep(0.1)
+            return super().write(text)
+
+    stream = SlowStream()
+
+    async def main():
+        buffer = EventBuffer([ConsoleSink(stream=stream)], buffer_size=1)
+        await buffer.add(make_event("a"))
+        await asyncio.sleep(0.02)
+
+    asyncio.run(main())
+    assert len(stream.getvalue().splitlines()) == 1
 
 
 async def test_an_explicit_stream_gets_every_transport(capsys):

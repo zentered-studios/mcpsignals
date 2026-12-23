@@ -33,6 +33,14 @@ async def test_writes_http_calls_to_sys_stdout_by_default(capsys):
     assert json.loads(captured.out)["tool_name"] == "a"
 
 
+async def test_a_closed_stderr_does_not_send_events_to_stdout(capsys, monkeypatch):
+    monkeypatch.setattr("sys.stderr", None)  # what Python does for `server.py 2>&-`
+
+    await ConsoleSink().write([make_event("a", "stdio")])
+
+    assert capsys.readouterr().out == ""
+
+
 async def test_an_explicit_stream_gets_every_transport(capsys):
     stream = io.StringIO()
 

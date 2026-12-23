@@ -27,6 +27,10 @@ class ConsoleSink:
             stream = self._stream
             if stream is None:
                 stream = sys.stdout if event.transport == "http" else sys.stderr
+                if stream is None:
+                    # The process was started with this stream closed. print()
+                    # would fall back to stdout, the MCP wire.
+                    continue
             payload = dataclasses.asdict(event)
             payload["ts"] = event.ts.isoformat() if event.ts else None
             print(json.dumps(payload, default=str), file=stream, flush=True)

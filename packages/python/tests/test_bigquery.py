@@ -14,10 +14,12 @@ class FakeClient:
 
     def __init__(self, errors=None):
         self.calls: list[tuple[str, list[dict]]] = []
+        self.row_ids: list[list[str]] = []
         self.errors = errors if errors is not None else []
 
-    def insert_rows_json(self, table_ref, rows):
+    def insert_rows_json(self, table_ref, rows, row_ids):
         self.calls.append((table_ref, rows))
+        self.row_ids.append(row_ids)
         return self.errors
 
 
@@ -98,3 +100,17 @@ async def test_insert_errors_raise():
 
     with pytest.raises(RuntimeError, match="d.tool_call"):
         await sink.write([make_tool_call()])
+
+
+async def test_a_repeated_write_reuses_the_insert_ids():
+    client = FakeClient()
+    sink = BigQuerySink(dataset="d", client=client)
+    equal_events = [make_tool_call(), make_tool_call()]
+
+    await sink.write(equal_events)
+    await sink.write([*equal_events, make_tool_call(tool_name="later")])
+
+    first, second = client.row_ids
+    assert len(set(first)) == 2  # equal events are still two calls
+    assert second[:2] == first
+    assert len(set(second)) == 3

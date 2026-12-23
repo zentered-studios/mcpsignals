@@ -177,7 +177,9 @@ included. That's why capture defaults off, and why turning it on doesn't
 mean "record everything":
 
 - Capture (`captureArguments` / `capture_arguments`) is **off by default**:
-  the `arguments` field is always null and no argument reaches a sink.
+  the `arguments` field is always null. An error message can still quote an
+  argument, and `error_message` is recorded as is: see
+  [what Python records](packages/python/README.md#argument-capture-and-redaction).
 - Turned on with no further configuration, you get **argument keys and value
   types only**. Each value becomes a `{"__type": ...}` marker. All three packages
   use the same JSON type names (`string`, `number`, `boolean`, `object`,
@@ -208,12 +210,13 @@ DDL only. To write to ClickHouse, implement the `Sink` interface yourself.
 
 Node.js imports these from `mcpsignals`, Python from `mcpsignals.sinks`;
 install only the dependency for the sink you use. `console` writes JSON
-lines to stdout by default and is what Python uses when you pass no `sinks`
-at all. On a stdio transport it must write to stderr instead. The
+lines and is what Python uses when you pass no `sinks` at all. On a stdio
+transport it must write to stderr. The
 [MCP spec](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio)
 says: "The server MUST NOT write anything to its `stdout` that is not a valid
 MCP message" and "The server MAY write UTF-8 strings to `stderr` for any
-logging purposes." Pass the stream explicitly:
+logging purposes." Node.js writes to stdout by default, so pass the stream
+explicitly:
 
 ```ts
 instrument(server, {
@@ -222,15 +225,9 @@ instrument(server, {
 });
 ```
 
-```python
-import sys
-from mcpsignals.sinks import ConsoleSink
-
-instrument(server, server_name="my-server", sinks=[ConsoleSink(stream=sys.stderr)])
-```
-
-The default stays stdout so HTTP servers and log collectors that read
-stdout keep working unchanged.
+Python picks the stream per call: stderr on stdio, stdout over HTTP. HTTP
+servers and log collectors that read stdout keep working unchanged in both
+packages. `ConsoleSink(stream=...)` overrides it.
 
 Postgres, BigQuery, and D1 write the tables in
 [`schema/events.md`](schema/events.md). OTLP emits one span per tool call

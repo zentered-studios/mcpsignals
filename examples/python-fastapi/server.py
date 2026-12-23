@@ -2,7 +2,7 @@ import contextlib
 
 from fastapi import FastAPI
 from mcp.server.mcpserver import MCPServer
-from mcpsignals import instrument
+from mcpsignals import handle_for, instrument
 
 server = MCPServer("notes")
 
@@ -31,6 +31,9 @@ async def lifespan(app: FastAPI):
     # app - mounting the sub-app alone does not do this for you.
     async with server.session_manager.run():
         yield
+    # uvicorn exits on SIGTERM without running atexit hooks, so write the
+    # events that are still buffered here.
+    await handle_for(server).close()
 
 
 app = FastAPI(lifespan=lifespan)

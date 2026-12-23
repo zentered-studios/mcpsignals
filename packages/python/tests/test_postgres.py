@@ -10,6 +10,7 @@ same name rather than against a hand-written expected tuple, so it keeps
 working when a column is legitimately added.
 """
 
+import asyncio
 import importlib.util
 import json
 from datetime import datetime, timezone
@@ -50,7 +51,8 @@ class FakePool:
         self.conn = FakeConnection()
         self.acquired = 0
 
-    def acquire(self):
+    def acquire(self, *, timeout):
+        assert timeout is not None
         return _Acquire(self)
 
 
@@ -153,3 +155,16 @@ async def test_injected_pool_does_not_require_asyncpg_to_be_installed():
     await PostgresSink(pool=pool).write([make_tool_call()])
 
     assert len(pool.conn.calls) == 1
+
+
+async def test_a_connection_that_went_silent_fails_the_write(monkeypatch):
+    monkeypatch.setattr("mcpsignals.sinks.postgres.TIMEOUT_S", 0.01)
+    pool = FakePool()
+
+    async def never_returns(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    pool.conn.copy_records_to_table = never_returns
+
+    with pytest.raises(asyncio.TimeoutError):
+        await PostgresSink(pool=pool).write([make_tool_call()])

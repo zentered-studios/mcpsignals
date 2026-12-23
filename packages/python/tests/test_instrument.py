@@ -3,6 +3,7 @@ import dataclasses
 import json
 import logging
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -337,6 +338,32 @@ async def test_sink_failure_does_not_break_tool_response():
 
 
 @pytest.mark.asyncio
+async def test_a_slow_sink_never_delays_a_tool_response():
+    class SlowSink(RecordingSink):
+        async def write(self, events):
+            await asyncio.sleep(0.5)
+            await super().write(events)
+
+    server = MCPServer("test-server")
+    sink = SlowSink()
+    instrument(server, server_name="test-server", sinks=[sink], buffer_size=2)
+
+    @server.tool()
+    def ok() -> str:
+        return "fine"
+
+    async with Client(server) as client:
+        await client.call_tool("ok", {})  # connection setup and tool listing
+        for _ in range(3):
+            start = time.perf_counter()
+            await client.call_tool("ok", {})
+            assert time.perf_counter() - start < 0.25
+
+    await handle_for(server).close()
+    assert len(sink.events) == 4
+
+
+@pytest.mark.asyncio
 async def test_redaction_default_records_types_not_values():
     server, sink = build_server(capture_arguments=True)
 
@@ -510,11 +537,8 @@ async def test_manual_mode_has_no_interval_task_and_no_atexit_hook(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_handle_close_flushes_cancels_task_unregisters_atexit(monkeypatch):
-    import mcpsignals.buffer as buffer_module
-
-    unregistered: list = []
-    monkeypatch.setattr(buffer_module.atexit, "unregister", lambda fn: unregistered.append(fn))
+async def test_handle_close_flushes_cancels_task_and_leaves_nothing_for_exit():
+    from mcpsignals.buffer import _undelivered
 
     server = MCPServer("test-server")
     sink = RecordingSink()
@@ -531,13 +555,14 @@ async def test_handle_close_flushes_cancels_task_unregisters_atexit(monkeypatch)
     handle = handle_for(server)
     task = handle._buffer._interval_task
     assert task is not None
+    assert _undelivered.intersection(handle._buffer._queues)
     assert sink.events == []
 
     await handle.close()
     assert len(sink.events) == 1
     assert task.cancelled()
     assert handle._buffer._interval_task is None
-    assert unregistered == [handle._buffer._atexit_flush]
+    assert not _undelivered.intersection(handle._buffer._queues)
 
     await handle.close()  # second close must not raise
     assert len(sink.events) == 1

@@ -1,7 +1,7 @@
 import contextlib
 
 from mcp.server.mcpserver import MCPServer
-from mcpsignals import instrument
+from mcpsignals import handle_for, instrument
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
@@ -37,6 +37,9 @@ async def lifespan(app: Starlette):
     # app - mounting the sub-app alone does not do this for you.
     async with server.session_manager.run():
         yield
+    # uvicorn exits on SIGTERM without running atexit hooks, so write the
+    # events that are still buffered here.
+    await handle_for(server).close()
 
 
 app = Starlette(

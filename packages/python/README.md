@@ -63,10 +63,15 @@ Redaction covers `arguments` only. `error_message` is recorded as is, up to
 - the text of every `isError` result, including the message of a `ToolError`
 - the message of an `MCPError`
 - on a low-level `Server`, the message of any exception a handler raises
+- on `MCPServer` with `mcp` older than 2.4.0, the rejected argument value
+  when a call fails argument validation (`input_value='...'`)
+- on `MCPServer` with `mcp` older than 2.1.0, the message of any exception a
+  tool raises
 
-On `MCPServer`, any other exception is recorded as `Error executing tool
-<name>` without its message. Keep personal data and secrets out of these
-messages, or remove them in your own sink before it writes the event.
+On newer `mcp` versions `MCPServer` leaves out the argument value, and
+records any other exception as `Error executing tool <name>` without its
+message. Upgrade to `mcp>=2.4.0`, keep personal data and secrets out of
+error messages, or remove them in your own sink before it writes the event.
 
 ## Identity: `user_id` and `org_id`
 
@@ -120,12 +125,13 @@ Raising `buffer_size` trades memory and worst-case loss for fewer round
 trips: a crash loses whatever is still buffered.
 
 A tool call never waits for a sink. Reaching `buffer_size` starts the write
-in the background. One write runs at a time; events recorded meanwhile wait
-in the queue and go out together in the next write. The queue holds 1000
-events, or `buffer_size` if that is larger. When it is full, new events are
-dropped and the first drop is logged as a warning on the `mcpsignals`
-logger. The library sets no timeout on a sink, so a sink that never returns
-blocks every later write: set a timeout inside your own sinks.
+in the background. Each sink has its own queue and one write at a time;
+events recorded meanwhile wait in the queue and go out together in the next
+write. A queue holds 1000 events, or `buffer_size` if that is larger. When
+it is full, new events are dropped for that sink and the first drop is
+logged as a warning on the `mcpsignals` logger. The library sets no timeout
+on a sink. One that never returns gets no more events, and `flush()` and
+`close()` wait for it: set a timeout inside your own sinks.
 
 Because writes run in the background, a test that reads its sink right after
 a tool call needs `await handle_for(server).flush()` first.
@@ -133,13 +139,44 @@ a tool call needs `await handle_for(server).flush()` first.
 When the event loop shuts down cleanly (the end of `asyncio.run()` or
 `server.run()`), events still buffered are written on that loop, with up to
 10 seconds to finish. A write that was in progress is started again, so a
-sink that had already stored the batch stores it twice.
+sink that had already stored the batch stores it twice. `BigQuerySink` sends
+the same insert ids again, and BigQuery drops the repeated rows on a
+best-effort basis.
 
 Events left after that are written from an `atexit` hook on a new event
 loop. This is best-effort only: a sink whose connection pool belongs to the
 old loop fails there, and the hook logs a warning and drops the events when
 it cannot run a loop. Anything that must not be lost should go through an
 explicit `await handle_for(server).flush()` before you shut down.
+
+An HTTP server stopped with `SIGTERM` (`docker stop`, a rolling deploy) does
+not reach either step: uvicorn ends the process with the signal, before the
+loop shuts down and before any `atexit` hook. Close the handle in the
+lifespan, which uvicorn does run:
+
+```python
+import contextlib
+
+from mcp.server.mcpserver import MCPServer
+from mcpsignals import handle_for, instrument
+
+
+@contextlib.asynccontextmanager
+async def lifespan(server):
+    try:
+        yield {}
+    finally:
+        await handle_for(server).close()
+
+
+server = MCPServer("my-server", lifespan=lifespan)
+instrument(server, server_name="my-server")
+server.run(transport="streamable-http")
+```
+
+When you mount the server into Starlette or FastAPI, close it in the host
+app's lifespan after `session_manager.run()` ends, as in
+[`examples/python-starlette`](../../examples/python-starlette/server.py).
 
 `flush_interval_s=None` is manual mode, covered next.
 
@@ -153,8 +190,8 @@ flush at exit. The handle is held in a weak registry keyed by the exact
 server object, so it lives as long as the server does; `handle_for()`
 returns `None` for a server that never went through `instrument()`.
 
-On a long-lived process, ignore the handle: the interval task and the
-`atexit` hook flush for you. Neither is reliable on a request-scoped host
+On a long-lived process the interval task and the flush at exit do the work.
+An HTTP server only needs the `close()` in its lifespan shown above. Neither is reliable on a request-scoped host
 (a serverless function, or a server built fresh per request): the process
 can be frozen or discarded right after the response is sent, and `atexit`
 does not correspond to "this invocation is ending".

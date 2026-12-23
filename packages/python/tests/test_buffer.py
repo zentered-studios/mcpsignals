@@ -3,6 +3,8 @@ import gc
 import logging
 import subprocess
 import sys
+import threading
+import time
 import weakref
 
 import mcpsignals.buffer as buffer_module
@@ -51,6 +53,10 @@ class BlockingSink:
             self.batches.append([event.tool_name for event in events])
         finally:
             self.active -= 1
+
+
+def flushes_at_exit(buffer) -> bool:
+    return bool(buffer_module._undelivered.intersection(buffer._queues))
 
 
 async def until(condition):
@@ -130,7 +136,7 @@ async def test_manual_mode_starts_no_interval_task_and_registers_no_atexit(monke
 
     assert buffer._interval_task is None
     assert registered == []
-    assert buffer not in buffer_module._undelivered
+    assert not flushes_at_exit(buffer)
     assert sink.batches == []  # nothing flushes on its own in manual mode
     await buffer.flush()
     assert len(sink.batches) == 1
@@ -142,18 +148,18 @@ async def test_stop_cancels_the_interval_task_and_leaves_nothing_for_exit():
     await buffer.add(make_event("a"))
     task = buffer._interval_task
     assert task is not None
-    assert buffer in buffer_module._undelivered
+    assert flushes_at_exit(buffer)
 
     buffer.stop()
     await asyncio.sleep(0)
     assert task.cancelled()
     assert buffer._interval_task is None
-    assert buffer not in buffer_module._undelivered
+    assert not flushes_at_exit(buffer)
 
     # A later add() must not silently restart the interval task.
     await buffer.add(make_event("b"))
     assert buffer._interval_task is None
-    assert buffer not in buffer_module._undelivered
+    assert not flushes_at_exit(buffer)
 
 
 @pytest.mark.asyncio
@@ -329,6 +335,98 @@ async def test_a_slow_sink_does_not_hold_back_or_repeat_on_a_fast_one():
     await buffer.flush()
     assert slow.batches == [["a"]]
     assert len(fast.batches) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_sink_that_hangs_holds_back_no_other_sink():
+    hung, healthy = BlockingSink(), RecordingSink()
+    buffer = EventBuffer([hung, healthy], buffer_size=2, flush_interval_s=None)
+    for name in "abcdef":
+        await buffer.add(make_event(name))
+        await asyncio.sleep(0.001)
+    await until(lambda: len(healthy.batches) == 3)
+    assert hung.batches == []
+
+    hung.release.set()
+    await buffer.flush()
+    assert sum(hung.batches, []) == list("abcdef")
+
+
+@pytest.mark.asyncio
+async def test_the_interval_adds_no_waiting_tasks_while_a_sink_hangs():
+    sink = BlockingSink()
+    buffer = EventBuffer([sink], buffer_size=100, flush_interval_s=0.001)
+    before = len(asyncio.all_tasks())
+    for name in "abcdefghij":
+        await buffer.add(make_event(name))
+        await asyncio.sleep(0.005)
+    # At most the write (two tasks) and one interval task.
+    assert len(asyncio.all_tasks()) - before <= 3
+
+    # The interval that fired during the write still counts: no flush() needed.
+    sink.release.set()
+    await until(lambda: sum(sink.batches, []) == list("abcdefghij"))
+    await buffer.close()
+
+
+@pytest.mark.asyncio
+async def test_buffer_size_zero_writes_each_event_once_and_then_idles():
+    sink = RecordingSink()
+    buffer = EventBuffer([sink], buffer_size=0, flush_interval_s=None)
+    before = asyncio.all_tasks()
+    await buffer.add(make_event("a"))
+    await until(lambda: sink.batches)
+    await asyncio.sleep(0.01)
+    assert asyncio.all_tasks() == before
+    assert len(sink.batches) == 1
+
+
+def test_event_loops_in_several_threads_store_each_event_once():
+    stored: list[str] = []
+
+    class SlowSink:
+        async def write(self, events):
+            names = [event.tool_name for event in events]
+            await asyncio.sleep(0.1)
+            stored.extend(names)
+
+    buffer = EventBuffer([SlowSink()], buffer_size=1)
+
+    async def one_request(name):
+        await buffer.add(make_event(name))
+        await asyncio.sleep(0.3)
+
+    threads = [threading.Thread(target=asyncio.run, args=(one_request(n),)) for n in "abcd"]
+    for thread in threads:
+        thread.start()
+        time.sleep(0.03)  # every write starts while the earlier ones still run
+    for thread in threads:
+        thread.join()
+    assert sorted(stored) == ["a", "b", "c", "d"]
+
+
+def test_loop_shutdown_gives_a_stuck_sink_one_timeout(monkeypatch):
+    monkeypatch.setattr(buffer_module, "SHUTDOWN_TIMEOUT_S", 0.3)
+    calls = []
+
+    class StuckSink:
+        async def write(self, events):
+            calls.append(len(events))
+            await asyncio.Event().wait()
+
+    async def main():
+        buffer = EventBuffer([StuckSink()], buffer_size=1)
+        await buffer.add(make_event("a"))
+        await asyncio.sleep(0.01)
+        return buffer
+
+    start = time.perf_counter()
+    buffer = asyncio.run(main())
+    elapsed = time.perf_counter() - start
+    assert calls == [1, 1]  # the write that was cut off and one more try
+    assert 0.3 <= elapsed < 0.55
+    assert flushes_at_exit(buffer)  # still there for the atexit hook
+    buffer.stop()
 
 
 def run_script(body: str, expect_stderr: str = "") -> list[str]:

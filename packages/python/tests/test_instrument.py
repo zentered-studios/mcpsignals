@@ -538,7 +538,7 @@ async def test_manual_mode_has_no_interval_task_and_no_atexit_hook(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_handle_close_flushes_cancels_task_and_leaves_nothing_for_exit():
-    import mcpsignals.buffer as buffer_module
+    from mcpsignals.buffer import _undelivered
 
     server = MCPServer("test-server")
     sink = RecordingSink()
@@ -555,13 +555,14 @@ async def test_handle_close_flushes_cancels_task_and_leaves_nothing_for_exit():
     handle = handle_for(server)
     task = handle._buffer._interval_task
     assert task is not None
+    assert _undelivered.intersection(handle._buffer._queues)
     assert sink.events == []
 
     await handle.close()
     assert len(sink.events) == 1
     assert task.cancelled()
     assert handle._buffer._interval_task is None
-    assert handle._buffer not in buffer_module._undelivered
+    assert not _undelivered.intersection(handle._buffer._queues)
 
     await handle.close()  # second close must not raise
     assert len(sink.events) == 1

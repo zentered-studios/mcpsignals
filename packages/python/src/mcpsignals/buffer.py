@@ -3,14 +3,15 @@ threshold or an interval, whichever comes first. A sink failure is caught,
 logged at most once per sink instance, and never propagates - a broken sink
 must never break the host MCP server.
 
-`add()` only appends to an in-memory queue. Sink writes run in their own
-asyncio task, one batch at a time, so a slow sink never delays a tool call.
-Events that arrive during a write wait in the queue and go out together in
-the next one. The queue is bounded: see `MAX_QUEUE_SIZE`.
+`add()` only appends to an in-memory queue per sink. Writes run in their own
+asyncio tasks, one batch at a time per sink, so a slow sink never delays a
+tool call or another sink. Events that arrive during a write wait in the
+queue and go out together in the next one. Each queue is bounded: see
+`MAX_QUEUE_SIZE`.
 
 A buffer is kept alive only while it holds events: by its interval task,
-which ends after one flush, and by `_undelivered`, which the `atexit` hook
-reads. An idle buffer is freed with the server it belongs to.
+which ends when it fires, and by the queues in `_undelivered`, which the
+`atexit` hook reads. An idle buffer is freed with the server it belongs to.
 
 Pass `flush_interval_s=None` for manual mode: no interval task, nothing
 flushed at exit, the caller flushes explicitly (via
@@ -27,8 +28,8 @@ from mcpsignals.sinks.base import Sink
 
 logger = logging.getLogger("mcpsignals")
 
-#: Events that may wait while a sink write is in progress. When the queue is
-#: full, new events are dropped and the first drop is logged. Same limit and
+#: Events that may wait per sink while a write is in progress. When the queue
+#: is full, new events are dropped and the first drop is logged. Same limit and
 #: policy as the Go package. A `buffer_size` above this raises the limit to
 #: `buffer_size`, otherwise the size threshold could never be reached.
 MAX_QUEUE_SIZE = 1000
@@ -41,18 +42,20 @@ SHUTDOWN_TIMEOUT_S = 10.0
 #: alive after its buffer is discarded.
 _write_tasks: set[asyncio.Task] = set()
 
-#: Buffers holding events that must still be written if the process exits now.
-#: Manual-mode and stopped buffers are never in here.
-_undelivered: set["EventBuffer"] = set()
+#: Queues holding events that must still be written if the process exits now.
+#: Queues of manual-mode and stopped buffers are never in here.
+_undelivered: set["_SinkQueue"] = set()
 
 
 def _flush_at_exit() -> None:
-    buffers = list(_undelivered)
-    if not buffers:
+    queues = list(_undelivered)
+    if not queues:
         return
+    for queue in queues:
+        queue.requeue_unfinished()
 
     async def drain_all() -> None:
-        await asyncio.gather(*(buffer._drain() for buffer in buffers))
+        await asyncio.gather(*(queue.drain() for queue in queues))
 
     # Best-effort only: the loop the sinks were used on is gone, and there is
     # no guarantee a new one can run at interpreter shutdown. Callers that
@@ -64,11 +67,182 @@ def _flush_at_exit() -> None:
     except RuntimeError:
         drain.close()
         logger.warning(
-            "mcpsignals: %d buffered event(s) dropped at exit (no event loop available "
+            "mcpsignals: %d event write(s) dropped at exit (no event loop available "
             "to flush) - call `await handle_for(server).flush()` explicitly before "
             "shutdown for a guarantee",
-            sum(buffer._undelivered_count() for buffer in buffers),
+            sum(len(queue) for queue in queues),
         )
+
+
+class _SinkQueue:
+    """The events one sink has not stored yet. Each sink has its own queue, so
+    a sink that hangs holds back no other."""
+
+    def __init__(self, sink: Sink, buffer_size: int, deliver_at_exit: bool):
+        self._sink = sink
+        self._buffer_size = buffer_size
+        self._max_size = max(MAX_QUEUE_SIZE, buffer_size)
+        self._deliver_at_exit = deliver_at_exit
+        self._queued: list[Event] = []
+        # The batch of every unfinished write. At most one per running event
+        # loop, plus those cut off when their loop was closed.
+        self._writes: dict[asyncio.Task, list[Event]] = {}
+        # The interval fired: write as soon as the current write is done, even
+        # below the size threshold.
+        self._due = False
+        self._warned_failure = False
+        self._warned_full = False
+
+    def __len__(self) -> int:
+        return len(self._queued)
+
+    def add(self, event: Event) -> None:
+        if len(self._queued) >= self._max_size:
+            if not self._warned_full:
+                self._warned_full = True
+                logger.warning(
+                    "mcpsignals: queue is full (%d events) for sink %r, dropping new events "
+                    "until a write finishes; further drops are not logged",
+                    self._max_size,
+                    self._sink,
+                )
+            return
+        self._queued.append(event)
+        if self._deliver_at_exit:
+            _undelivered.add(self)
+        self._write_if_needed()
+
+    def write_soon(self) -> None:
+        """Write what is queued now, or right after the write in progress."""
+        self._due = bool(self._queued)
+        self._write_if_needed()
+
+    async def flush(self) -> None:
+        earlier = self._current_write()
+        if earlier is not None:
+            await asyncio.wait([earlier])
+        # The events queued before this call are now written, still queued, or
+        # in the write that was started in the meantime.
+        current = self._current_write()
+        if current is None and self._queued:
+            current = self._start_write()
+        if current is not None:
+            await asyncio.wait([current])
+
+    def give_up_exit(self) -> None:
+        self._deliver_at_exit = False
+        _undelivered.discard(self)
+
+    async def finish(self) -> None:
+        """Write what is left while the running loop shuts down."""
+        while (current := self._current_write()) is not None:
+            await asyncio.wait([current])
+            # A write that was cut off drains the queue itself. If the sink
+            # used up its time there, it does not get a second round.
+            if not current.cancelled() and current.result() is False:
+                return
+        if self._queued:
+            await self.drain()
+
+    async def drain(self) -> bool:
+        """The last write before an event loop or the process goes away.
+        Returns False if the sink did not finish in time; its events are then
+        queued again."""
+        task = asyncio.current_task()
+        self._writes[task] = batch = self._take()
+        try:
+            await asyncio.wait_for(self._send(batch), SHUTDOWN_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            self._requeue(task)
+            logger.warning(
+                "mcpsignals: sink %r did not finish within %gs of shutdown",
+                self._sink,
+                SHUTDOWN_TIMEOUT_S,
+            )
+            return False
+        except asyncio.CancelledError:
+            self._requeue(task)
+            raise
+        self._finished(task)
+        return True
+
+    def requeue_unfinished(self) -> None:
+        for task in list(self._writes):
+            self._requeue(task)
+
+    def _requeue(self, task: asyncio.Task) -> None:
+        self._queued[:0] = self._writes.pop(task, [])
+
+    def _take(self) -> list[Event]:
+        batch, self._queued = self._queued, []
+        self._due = False
+        return batch
+
+    def _current_write(self) -> asyncio.Task | None:
+        """The write in progress on the running loop, if there is one. Takes
+        back the batch of a write that will never finish because its loop is
+        closed. A write on another live loop is left alone."""
+        loop = asyncio.get_running_loop()
+        current = None
+        for task in list(self._writes):
+            if task.done() or task.get_loop().is_closed():
+                self._requeue(task)
+            elif task.get_loop() is loop:
+                current = task
+        return current
+
+    def _write_if_needed(self) -> None:
+        if not self._queued or not (self._due or len(self._queued) >= self._buffer_size):
+            return
+        try:
+            if self._current_write() is None:
+                self._start_write()
+        except RuntimeError:
+            # No running asyncio loop: the events stay queued for the flush at exit.
+            return
+
+    def _start_write(self) -> asyncio.Task:
+        batch = self._take()
+        task = asyncio.get_running_loop().create_task(self._write(batch))
+        # An eager task factory may already have run the write to its end.
+        if not task.done():
+            self._writes[task] = batch
+            _write_tasks.add(task)
+            task.add_done_callback(_write_tasks.discard)
+        return task
+
+    async def _write(self, batch: list[Event]) -> bool:
+        task = asyncio.current_task()
+        try:
+            await self._send(batch)
+        except asyncio.CancelledError:
+            # Nothing in this package cancels a write, so the loop is shutting
+            # down: `asyncio.run` cancels every task, then waits for them. The
+            # batch is written again, because there is no way to tell whether
+            # the sink had already stored it.
+            self._requeue(task)
+            return await self.drain()
+        self._finished(task)
+        return True
+
+    def _finished(self, task: asyncio.Task) -> None:
+        self._writes.pop(task, None)
+        if not self._queued and not self._writes:
+            _undelivered.discard(self)
+        self._write_if_needed()
+
+    async def _send(self, batch: list[Event]) -> None:
+        # Through gather(), a CancelledError that the sink raises by itself is
+        # a failed batch like any other. Only a cancel of this task gets out.
+        await asyncio.gather(self._call_sink(batch), return_exceptions=True)
+
+    async def _call_sink(self, batch: list[Event]) -> None:
+        try:
+            await self._sink.write(batch)
+        except Exception as exc:  # noqa: BLE001 - a sink must never break the host server
+            if not self._warned_failure:
+                self._warned_failure = True
+                logger.error("mcpsignals: sink %r failed, dropping batch: %s", self._sink, exc)
 
 
 class EventBuffer:
@@ -78,18 +252,11 @@ class EventBuffer:
         buffer_size: int = 20,
         flush_interval_s: float | None = 5.0,
     ):
-        self._sinks = list(sinks)
-        self._buffer_size = buffer_size
-        self._max_queue_size = max(MAX_QUEUE_SIZE, buffer_size)
+        self._queues = [
+            _SinkQueue(sink, buffer_size, deliver_at_exit=flush_interval_s is not None)
+            for sink in sinks
+        ]
         self._flush_interval_s = flush_interval_s
-        self._events: list[Event] = []
-        # Per sink: events taken off the queue that the sink has not finished
-        # writing. Non-empty only during a write, or after one was cut off by
-        # its event loop shutting down.
-        self._unwritten: list[list[Event]] = [[] for _ in self._sinks]
-        self._write_task: asyncio.Task | None = None
-        self._warned_sinks: set[int] = set()
-        self._warned_full = False
         self._interval_task: asyncio.Task | None = None
         # Manual mode (`flush_interval_s=None`) never starts the interval task
         # and never flushes at exit. `stop()` flips this too, so a later
@@ -123,49 +290,29 @@ class EventBuffer:
             if self._stopped:
                 raise
             # Not cancelled by stop(), so the loop is shutting down (see
-            # `_write`). Deliver here rather than at exit: a sink's connection
-            # pool usually works only on the loop that opened it.
-            current = self._current_write()
-            if current is not None:
-                await asyncio.wait([current])
-            await self._drain()
+            # `_SinkQueue._write`). Deliver here rather than at exit: a sink's
+            # connection pool usually works only on the loop that opened it.
+            await asyncio.gather(*(queue.finish() for queue in self._queues))
             return
-        # Cleared first, so an event added during the flush starts a new one.
-        self._interval_task = None
-        await self.flush()
+        # Does not wait for the writes: with a sink that hangs, every interval
+        # would add another waiting task.
+        if self._interval_task is asyncio.current_task():
+            self._interval_task = None
+        for queue in self._queues:
+            queue.write_soon()
 
     async def add(self, event: Event) -> None:
-        """Queue `event`. Never waits for a sink."""
+        """Queue `event` for every sink. Never waits for a sink."""
         self._ensure_interval_task()
-        if len(self._events) >= self._max_queue_size:
-            if not self._warned_full:
-                self._warned_full = True
-                logger.warning(
-                    "mcpsignals: queue is full (%d events), dropping new events until a sink "
-                    "write finishes; further drops are not logged",
-                    self._max_queue_size,
-                )
-            return
-        self._events.append(event)
-        if not self._stopped:
-            _undelivered.add(self)
-        self._write_if_threshold_reached()
+        for queue in self._queues:
+            queue.add(event)
 
     async def flush(self) -> None:
         """Write everything queued so far and wait until every sink is done
-        with it, including a write that was already in progress. Cancelling
-        `flush()` stops the waiting, not the write.
+        with it, including a write that was already in progress on this event
+        loop. Cancelling `flush()` stops the waiting, not the write.
         """
-        earlier = self._current_write()
-        if earlier is not None:
-            await asyncio.wait([earlier])
-        # The events queued before this call are now written, still queued, or
-        # in the write that another caller started in the meantime.
-        current = self._current_write()
-        if current is None and self._undelivered_count():
-            current = self._start_write()
-        if current is not None:
-            await asyncio.wait([current])
+        await asyncio.gather(*(queue.flush() for queue in self._queues))
 
     def stop(self) -> None:
         """Cancel the interval task (if one is running) and give up the flush
@@ -177,7 +324,8 @@ class EventBuffer:
         if self._interval_task is not None:
             self._interval_task.cancel()
             self._interval_task = None
-        _undelivered.discard(self)
+        for queue in self._queues:
+            queue.give_up_exit()
 
     async def close(self) -> None:
         """`stop()`, wait for the interval task to settle, then a final
@@ -195,87 +343,3 @@ class EventBuffer:
             # `Task.cancelling()` is 3.11+.)
             await asyncio.gather(task, return_exceptions=True)
         await self.flush()
-
-    def _undelivered_count(self) -> int:
-        return len(self._events) + max(map(len, self._unwritten), default=0)
-
-    def _current_write(self) -> asyncio.Task | None:
-        """The write in progress on the running loop, if there is one. A write
-        left behind by a loop that is gone will never finish, so it does not
-        count; its events are still in `_unwritten`."""
-        task = self._write_task
-        if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
-            return None
-        return task
-
-    def _write_if_threshold_reached(self) -> None:
-        if len(self._events) < self._buffer_size:
-            return
-        try:
-            if self._current_write() is None:
-                self._start_write()
-        except RuntimeError:
-            # No running asyncio loop: the events stay queued for the flush at exit.
-            return
-
-    def _start_write(self) -> asyncio.Task:
-        task = asyncio.get_running_loop().create_task(self._write())
-        # An eager task factory may already have run the write to its end, and
-        # that may have started the next one.
-        if not task.done():
-            self._write_task = task
-            _write_tasks.add(task)
-            task.add_done_callback(_write_tasks.discard)
-        return task
-
-    async def _write(self) -> None:
-        try:
-            await self._write_queued()
-        except asyncio.CancelledError:
-            # Nothing in this package cancels a write, so the loop is shutting
-            # down: `asyncio.run` cancels every task, then waits for them.
-            await self._drain()
-            return
-        self._write_task = None
-        self._write_if_threshold_reached()
-
-    async def _drain(self) -> None:
-        """The last write before an event loop or the process goes away. A
-        batch whose write was cut off is written again, because there is no
-        way to tell whether the sink had already stored it."""
-        try:
-            await asyncio.wait_for(self._write_queued(), SHUTDOWN_TIMEOUT_S)
-        except asyncio.TimeoutError:
-            logger.warning(
-                "mcpsignals: a sink did not finish within %gs of shutdown", SHUTDOWN_TIMEOUT_S
-            )
-
-    async def _write_queued(self) -> None:
-        batch, self._events = self._events, []
-        for unwritten in self._unwritten:
-            unwritten.extend(batch)
-        # Each _write_to_sink swallows and logs its own failure, so nothing
-        # here needs to inspect the results.
-        await asyncio.gather(
-            *(self._write_to_sink(index) for index in range(len(self._sinks))),
-            return_exceptions=True,
-        )
-        # Not reached when this write is cancelled. Reached with events left
-        # only when a sink raised CancelledError by itself: that batch is
-        # dropped like any other failed one.
-        self._unwritten = [[] for _ in self._sinks]
-        if not self._events:
-            _undelivered.discard(self)
-
-    async def _write_to_sink(self, index: int) -> None:
-        sink, batch = self._sinks[index], self._unwritten[index]
-        if not batch:
-            return
-        try:
-            await sink.write(batch)
-        except Exception as exc:  # noqa: BLE001 - a sink must never break the host server
-            sink_id = id(sink)
-            if sink_id not in self._warned_sinks:
-                self._warned_sinks.add(sink_id)
-                logger.error("mcpsignals: sink %r failed, dropping batch: %s", sink, exc)
-        self._unwritten[index] = []

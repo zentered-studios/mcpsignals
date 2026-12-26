@@ -1,0 +1,13 @@
+{
+  "config": {
+    "telemetry": false,
+    "registries": {
+      "npm": "https://registry.npmjs.org/"
+    }
+  },
+  "workspaces": ["packages/node", "examples/node-express", "examples/node-fastify"],
+  "modifiers": {
+    "#esbuild": "^0.28.1",
+    "#typescript": "^5.9.0"
+  }
+}

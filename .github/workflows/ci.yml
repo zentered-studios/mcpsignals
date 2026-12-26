@@ -28,29 +28,38 @@ jobs:
         with:
           fetch-depth: 0
 
+      # vlt needs Node 22.22 or newer, so the install always runs on Node 24.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - run: npx -y vlt@1.10.1 ci && npx -y vlt@1.10.1 build
+
+      # The checks run on the matrix version. Scripts start with npm here: vlt
+      # does not run on the Node 20 leg.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node-version }}
           package-manager-cache: false
 
-      # Matches the release workflow: npm 12 blocks dependency install scripts,
-      # git dependencies and remote tarballs by default. npm 12 declares
-      # engines.node ^22.22.2 || ^24.15.0 || >=26, so the Node 20 leg keeps the
-      # npm 10 that ships with Node 20. The lockfile is v3, which npm 10 reads.
-      - if: matrix.node-version != 20
-        run: npm install -g npm@12
-
-      - run: npm ci
-
       - run: npm run format:check
       - run: npm run lint
 
-      - run: npm run build --workspace packages/node
-      - run: npm test --workspace packages/node
+      - run: npm run build
+        working-directory: packages/node
+      # --ignore-scripts skips `pretest`, which calls vlt. The line above built.
+      - run: npm test --ignore-scripts
+        working-directory: packages/node
 
       # The examples resolve `mcpsignals` to packages/node/dist, so this must
       # run after the build step above.
-      - run: npm run typecheck --workspaces --if-present
+      - run: npm run typecheck
+        working-directory: packages/node
+      - run: npm run typecheck
+        working-directory: examples/node-express
+      - run: npm run typecheck
+        working-directory: examples/node-fastify
 
       # Commit messages do not depend on the Node version, so lint them on one
       # matrix leg only.

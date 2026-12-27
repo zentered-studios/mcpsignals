@@ -51,8 +51,8 @@ jobs:
           node-version: "26"
           package-manager-cache: false
 
-      # npm 12 blocks dependency install scripts, git dependencies and remote
-      # tarballs by default, which keeps `npm ci` from running third-party code.
+      # @semantic-release/npm stamps and packs packages/node with this npm. vlt
+      # installs the dependencies.
       - run: npm install -g npm@12
 
       # uv is used by the @semantic-release/exec prepare step, which stamps the
@@ -60,9 +60,9 @@ jobs:
       # and builds the sdist and wheel from it.
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
-      - run: npm ci
-      - run: npm run build --workspace packages/node
-      - run: npm test --workspace packages/node
+      - run: npx -y vlt@1.10.1 ci && npx -y vlt@1.10.1 build
+      - run: npx -y vlt@1.10.1 run --workspace=packages/node build
+      - run: npx -y vlt@1.10.1 run --workspace=packages/node test
 
       # The Go module is tagged from this same commit by go-publish below, so
       # its suite gates the release like the Node one above.

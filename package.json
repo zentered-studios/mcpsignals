@@ -1,11 +1,6 @@
 {
   "name": "mcpsignals-monorepo",
   "private": true,
-  "workspaces": [
-    "packages/node",
-    "examples/node-express",
-    "examples/node-fastify"
-  ],
   "scripts": {
     "format": "biome format --write .",
     "format:check": "biome format .",
@@ -22,9 +17,5 @@
     "husky": "^9.1.7",
     "oxlint": "^1.98.0",
     "semantic-release": "^26.0.3"
-  },
-  "overrides": {
-    "esbuild": "^0.28.1",
-    "typescript": "^5.9.0"
   }
 }

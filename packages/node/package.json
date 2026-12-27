@@ -34,7 +34,7 @@
   ],
   "scripts": {
     "build": "tsup",
-    "pretest": "npm run build",
+    "pretest": "vlt run build",
     "test": "tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },

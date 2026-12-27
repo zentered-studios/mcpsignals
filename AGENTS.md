@@ -8,8 +8,18 @@
 - CI lints every commit on the PR. A bad message cannot be fixed without a force-push, and force-pushes are blocked. Get the message right before pushing.
 - Never rewrite pushed history.
 
-## Lockfile
+## Dependencies
 
-- The root `overrides` pin `typescript` to `^5.9.0` because `rollup-plugin-dts` crashes on TS7.
-- Keep the workspace `typescript` ranges at `^5.9.0` so `npm ci` stays in sync on npm 10.
-- Check with `npm ci --dry-run` after any dependency change.
+- This repo installs with vlt 1.10.1, not npm. `vlt-lock.json` is the lockfile.
+- Install: `vlt ci && vlt build`. `vlt build` also sets up the husky hooks.
+- Without a global vlt, write `npx -y vlt@1.10.1` for `vlt`.
+- Add a package: `vlt install <name>` (`-D` for a dev dependency), then `vlt build`. Commit
+  `package.json` and `vlt-lock.json`.
+- `vlt.json` lists the workspaces, installs from registry.npmjs.org and turns vlt telemetry off.
+  Keep all three.
+- Do not add `workspaces` to the root `package.json`. The release job runs `npm version` in
+  `packages/node`, and in an npm workspace that fails on a vlt `node_modules`.
+- Never run `npm install`. It ignores `vlt-lock.json` and writes `package-lock.json`.
+- The `modifiers` in `vlt.json` pin `typescript` to `^5.9.0` because `rollup-plugin-dts` crashes
+  on TS7. Keep the workspace `typescript` ranges at `^5.9.0`.
+- `vlt-lock.json` gets no Dependabot PRs.

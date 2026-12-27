@@ -5,18 +5,18 @@ the console sink, so every tool call prints as a JSON line to stdout.
 
 ## Run it
 
-From the repo root (this is an npm workspace):
+From the repo root (this is a vlt workspace; without a global vlt, write `npx -y vlt@1.10.1` for `vlt`):
 
 ```sh
-npm install
-npm run start --workspace examples/node-fastify
+vlt ci && vlt build
+vlt run --workspace=packages/node build
+vlt run --workspace=examples/node-fastify start
 ```
 
-Or from this directory directly:
+Or, after the install and build above, from this directory:
 
 ```sh
-npm install
-npx tsx server.ts
+vlt exec -- tsx server.ts
 ```
 
 ## Try it

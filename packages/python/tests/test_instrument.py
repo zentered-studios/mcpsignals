@@ -4,8 +4,9 @@ import json
 import logging
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
+import httpx2 as httpx
 import pytest
 from mcp.client.client import Client
 from mcp.server.mcpserver import MCPServer
@@ -18,12 +19,6 @@ from mcpsignals.intent_capture import MAX_IDENTIFIER_LENGTH, MAX_INTENT_LENGTH
 from mcpsignals.redaction import RedactionConfig
 from starlette.applications import Starlette
 from starlette.routing import Mount
-
-# mcp>=2.x depends on the `httpx2` fork; an older resolution ships `httpx`. Same API.
-try:
-    import httpx2 as httpx
-except ImportError:  # pragma: no cover - depends on how `mcp` resolved
-    import httpx
 
 
 class RecordingSink:
@@ -126,6 +121,28 @@ async def test_error_path_unanticipated_crash_withholds_message():
     assert event.success is False
     assert event.error_kind == "internal"
     assert "not found" not in event.error_message
+
+
+@pytest.mark.asyncio
+async def test_rejected_argument_value_does_not_reach_error_message():
+    # Needs mcp>=2.4.0: older releases put `input_value='...'` in the message.
+    server, sink = build_server()
+
+    @server.tool()
+    def pay(card: int) -> str:
+        return "paid"
+
+    async with Client(server) as client:
+        result = await client.call_tool("pay", {"card": "4111-SECRET"})
+        await asyncio.sleep(0.05)
+
+    assert result.is_error
+    assert len(sink.events) == 1
+    event = sink.events[0]
+    assert event.arguments is None
+    assert event.error_kind == "validation"
+    assert "validation error" in event.error_message
+    assert "4111-SECRET" not in event.error_message
 
 
 @pytest.mark.asyncio
@@ -722,7 +739,7 @@ async def test_ts_is_when_the_call_started_not_when_it_finished():
     @server.tool()
     async def slow() -> str:
         await asyncio.sleep(0.05)
-        handler_end.append(datetime.now(timezone.utc))
+        handler_end.append(datetime.now(UTC))
         return "ok"
 
     async with Client(server) as client:

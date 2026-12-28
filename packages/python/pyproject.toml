@@ -12,7 +12,7 @@ version = "0.1.0"
 description = "Drop-in instrumentation for MCP servers. Writes tool-call events to a database you own."
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 authors = [{ name = "Zentered Studios" }]
 keywords = ["mcp", "model-context-protocol", "observability", "analytics", "agents", "llm", "opentelemetry"]
 classifiers = [
@@ -22,12 +22,11 @@ classifiers = [
     "Topic :: System :: Monitoring",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
 ]
-dependencies = ["mcp>=2.0.0"]
+dependencies = ["mcp>=2.4.0"]
 
 [project.optional-dependencies]
 postgres = ["asyncpg>=0.29"]

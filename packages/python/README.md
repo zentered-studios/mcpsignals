@@ -4,8 +4,8 @@ Drop-in instrumentation for MCP servers. Wrap your server, point it at a
 sink, and it records what agents did with your tools into a database you
 own - no hosted service, no account.
 
-Requires **Python 3.10 or newer**. Targets the v2 `mcp` SDK (`MCPServer` /
-low-level `Server`, `mcp>=2.0.0`).
+Requires **Python 3.11 or newer**. Targets the v2 `mcp` SDK (`MCPServer` /
+low-level `Server`, `mcp>=2.4.0`).
 
 ## Install
 
@@ -63,15 +63,14 @@ Redaction covers `arguments` only. `error_message` is recorded as is, up to
 - the text of every `isError` result, including the message of a `ToolError`
 - the message of an `MCPError`
 - on a low-level `Server`, the message of any exception a handler raises
-- on `MCPServer` with `mcp` older than 2.4.0, the rejected argument value
-  when a call fails argument validation (`input_value='...'`)
-- on `MCPServer` with `mcp` older than 2.1.0, the message of any exception a
-  tool raises
+- on `MCPServer`, parts of a rejected argument that the validation message
+  repeats: a key of a `dict` argument, an unknown tag of a discriminated
+  union, and anything your own validator puts in its message
 
-On newer `mcp` versions `MCPServer` leaves out the argument value, and
+`MCPServer` leaves the rejected value itself out of a validation message, and
 records any other exception as `Error executing tool <name>` without its
-message. Upgrade to `mcp>=2.4.0`, keep personal data and secrets out of
-error messages, or remove them in your own sink before it writes the event.
+message. Keep personal data and secrets out of error messages, or remove them
+in your own sink before it writes the event.
 
 ## Identity: `user_id` and `org_id`
 

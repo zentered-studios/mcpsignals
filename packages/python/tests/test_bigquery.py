@@ -1,11 +1,11 @@
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 from mcpsignals.events import ToolCallEvent
 from mcpsignals.sinks.bigquery import BigQuerySink
 
-TS = datetime(2026, 9, 1, 23, 25, 24, tzinfo=timezone.utc)
+TS = datetime(2026, 9, 1, 23, 25, 24, tzinfo=UTC)
 
 
 class FakeClient:

@@ -3,7 +3,7 @@ import io
 import json
 import os
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 from mcpsignals.buffer import EventBuffer
@@ -16,7 +16,7 @@ def make_event(tool_name="t", transport=None) -> ToolCallEvent:
         tool_name=tool_name,
         server_name="s",
         transport=transport,
-        ts=datetime(2026, 9, 16, 12, 0, 0, tzinfo=timezone.utc),
+        ts=datetime(2026, 9, 16, 12, 0, 0, tzinfo=UTC),
     )
 
 

@@ -159,7 +159,7 @@ class _SinkQueue:
             await asyncio.wait_for(
                 asyncio.gather(self._call_sink(batch), return_exceptions=True), SHUTDOWN_TIMEOUT_S
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             self._requeue(task)
             logger.warning(
                 "mcpsignals: sink %r did not finish within %gs of shutdown",
@@ -360,7 +360,6 @@ class EventBuffer:
             # cancellation aimed at close() itself surfaces at that same await
             # and would be swallowed too. gather(return_exceptions=True) hands
             # the interval task's own CancelledError back as a value while a
-            # cancel of close() still raises out of the await. (3.10-safe:
-            # `Task.cancelling()` is 3.11+.)
+            # cancel of close() still raises out of the await.
             await asyncio.gather(task, return_exceptions=True)
         await self.flush()

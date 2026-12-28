@@ -11,7 +11,7 @@ line-length = 100 # matches biome.json formatter.lineWidth
 # hand. It MUST track requires-python in packages/python/pyproject.toml: if this
 # is newer than the oldest supported runtime, the UP rules will rewrite code
 # into syntax that the oldest runtime cannot parse.
-target-version = "py310"
+target-version = "py311"
 
 exclude = ["dist", "build", "node_modules", ".venv"]
 

@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 from mcpsignals.events import ToolCallEvent
@@ -50,7 +50,7 @@ class RecordingTracer:
 
 def make_event(tool_name: str = "my-tool", duration_ms: int = 5, **overrides) -> ToolCallEvent:
     defaults = dict(
-        ts=datetime(2026, 9, 1, 23, 25, 24, tzinfo=timezone.utc),
+        ts=datetime(2026, 9, 1, 23, 25, 24, tzinfo=UTC),
         server_name="s",
         tool_name=tool_name,
         duration_ms=duration_ms,
@@ -259,8 +259,6 @@ async def test_span_start_and_end_come_from_the_event_not_from_flush_time():
     # Events are written in batches, potentially long after the call happened.
     span = await span_for(make_event(duration_ms=1234))
 
-    start_ns = int(
-        datetime(2026, 9, 1, 23, 25, 24, tzinfo=timezone.utc).timestamp() * 1_000_000_000
-    )
+    start_ns = int(datetime(2026, 9, 1, 23, 25, 24, tzinfo=UTC).timestamp() * 1_000_000_000)
     assert span["start_time"] == start_ns
     assert span["end_time"] == start_ns + 1234 * 1_000_000

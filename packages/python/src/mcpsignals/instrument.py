@@ -6,7 +6,7 @@ works for both, no separate code paths needed. See
 https://py.sdk.modelcontextprotocol.io/v2/advanced/middleware/.
 
 `session_id`: `ServerRequestContext` - what middleware receives - has no
-session id accessor (verified against mcp==2.2.0; mcp/server/context.py).
+session id accessor (verified against mcp==2.4.1; mcp/server/context.py).
 It does carry the HTTP request on the streamable HTTP path, so the
 middleware reads the `Mcp-Session-Id` header the client echoes back on
 every request after `initialize`. On stdio there is no transport session,
@@ -33,7 +33,7 @@ import math
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
@@ -72,7 +72,7 @@ ResolveIdentity = Callable[
 
 def _is_error_result(result: Any) -> bool:
     # `call_next` for `tools/call` returns a plain dict (wire-shaped, camelCase
-    # keys) in mcp==2.0.0, not a CallToolResult instance - verified against the
+    # keys) in mcp==2.4.1, not a CallToolResult instance - verified against the
     # installed package. Handle both shapes so this survives either.
     if isinstance(result, Mapping):
         return bool(result.get("isError", result.get("is_error", False)))
@@ -289,7 +289,7 @@ def instrument(
             if intent_capture or intent_capture_tools:
                 # `call_next` returns a wire-shaped dict here (camelCase keys),
                 # not a ListToolsResult/Tool instance - verified against the
-                # installed mcp==2.0.0 package. Handle both shapes defensively.
+                # installed mcp==2.4.1 package. Handle both shapes defensively.
                 if isinstance(result, Mapping):
                     for tool in result.get("tools") or []:
                         name = tool.get("name")
@@ -312,11 +312,7 @@ def instrument(
         # `duration_ms` is wall time from call start to response
         # (schema/events.md): both are anchored here, before any library-side
         # step, and `_record` reads them back after the handler settles.
-        #
-        # Not datetime.UTC: that alias is 3.11+, and requires-python allows
-        # 3.10. Ruff's UP017 would rewrite this, which is why ruff.toml pins
-        # target-version to py310.
-        ts = datetime.now(timezone.utc)
+        ts = datetime.now(UTC)
         start = time.perf_counter()
 
         params = ctx.params or {}

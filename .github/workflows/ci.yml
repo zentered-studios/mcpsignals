@@ -96,7 +96,7 @@ jobs:
       matrix:
         # The ends of the range declared by requires-python. The middle versions
         # are covered by the classifiers but not worth the CI minutes here.
-        python-version: ["3.10", "3.13"]
+        python-version: ["3.11", "3.13"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

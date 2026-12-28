@@ -26,7 +26,7 @@ dashboard.
 **Status**
 
 - Current major version: 2 (see [releases](https://github.com/zentered-studios/mcpsignals/releases)).
-- Runtimes: Node.js 20+, Python 3.10+, Go 1.25.0+.
+- Runtimes: Node.js 20+, Python 3.11+, Go 1.25.0+.
 - License: MIT.
 - Built and maintained by [Zentered Studios](https://github.com/zentered-studios).
 
@@ -67,7 +67,7 @@ server.registerTool(
 
 **Python**
 
-This snippet needs the v2 `mcp` SDK (`mcp>=2.0.0`), the only version this
+This snippet needs the v2 `mcp` SDK (`mcp>=2.4.0`), the only version this
 package targets.
 
 ```python
@@ -139,7 +139,7 @@ order by ratio desc;
 |                | Node.js                                                     | Python                                 | Go                                                             |
 | -------------- | ----------------------------------------------------------- | -------------------------------------- | -------------------------------------------------------------- |
 | Install        | `npm install mcpsignals`                                    | `pip install mcpsignals`               | `go get github.com/zentered-studios/mcpsignals/packages/go/v2` |
-| Runtime        | Node.js 20+                                                 | Python 3.10+                           | Go 1.25.0+                                                     |
+| Runtime        | Node.js 20+                                                 | Python 3.11+                           | Go 1.25.0+                                                     |
 | MCP SDK        | `@modelcontextprotocol/server` v2 (peer dep, with `zod` v4) | `mcp` v2                               | Official `go-sdk/mcp` v1.8.0                                   |
 | Instruments    | `McpServer`                                                 | `MCPServer` and the low-level `Server` | `*mcp.Server` receiving middleware                             |
 | Built-in sinks | Console, Postgres, BigQuery, OTLP, D1, Analytics Engine     | Console, Postgres, BigQuery, OTLP      | Console (stderr by default); custom sink interface             |

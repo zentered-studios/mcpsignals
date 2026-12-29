@@ -17,8 +17,9 @@ ErrorKind = Literal[
 ERROR_KINDS: tuple[ErrorKind, ...] = get_args(ErrorKind)
 
 #: A `tools/call` result's `resultType` (protocol revision 2026-07-28).
-#: Older revisions only ever produce `complete`.
-ResultType = Literal["complete", "input_required"]
+#: Older revisions only ever produce `complete`. `task` means the call returned
+#: a task handle; the task was started, not finished.
+ResultType = Literal["complete", "input_required", "task"]
 
 #: `_meta` key a tool handler sets on an `isError` result to record the
 #: `error_kind` it already knows, instead of relying on `classify_error`.

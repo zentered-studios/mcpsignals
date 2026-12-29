@@ -49,8 +49,11 @@ export interface ToolCallEvent {
   destructive_hint: boolean | null;
 }
 
-/** A `tools/call` result's `resultType` (protocol revision 2026-07-28). Older revisions only ever produce `complete`. */
-export type ResultType = 'complete' | 'input_required';
+/**
+ * A `tools/call` result's `resultType` (protocol revision 2026-07-28). Older revisions only ever produce `complete`.
+ * `task` means the call returned a task handle; the task was started, not finished.
+ */
+export type ResultType = 'complete' | 'input_required' | 'task';
 
 /**
  * What a sink receives. There is one event type today, so this is an alias

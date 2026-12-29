@@ -114,12 +114,13 @@ def _content_to_text(content: Any) -> str | None:
 
 
 def _result_type(result: Any) -> ResultType:
-    """`input_required` for a 2026-07-28 multi-round-trip result, else `complete`."""
+    """`input_required` for a 2026-07-28 multi-round-trip result, `task` for a
+    returned task handle, else `complete`, unknown values included."""
     if isinstance(result, Mapping):
         value = result.get("resultType", result.get("result_type"))
     else:
         value = getattr(result, "result_type", None)
-    return "input_required" if value == "input_required" else "complete"
+    return value if value in ("input_required", "task") else "complete"
 
 
 def _error_code(exc: BaseException) -> int | None:

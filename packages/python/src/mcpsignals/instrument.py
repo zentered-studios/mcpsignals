@@ -34,7 +34,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, get_args
 
 from mcp.server.mcpserver import MCPServer
 from mcp.shared.exceptions import MCPError
@@ -120,7 +120,7 @@ def _result_type(result: Any) -> ResultType:
         value = result.get("resultType", result.get("result_type"))
     else:
         value = getattr(result, "result_type", None)
-    return value if value in ("input_required", "task") else "complete"
+    return value if value in get_args(ResultType) else "complete"
 
 
 def _error_code(exc: BaseException) -> int | None:

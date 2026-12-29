@@ -4,13 +4,16 @@ import json
 import httpx2 as httpx
 import pytest
 from mcp.client.client import Client
+from mcp.server.extension import Extension
+from mcp.server.mcpserver import MCPServer
 from mcp.shared.exceptions import MCPError
 from mcp.types import ErrorData, ToolAnnotations
+from mcpsignals import instrument
 from mcpsignals.instrument import _error_code, _result_type, _tool_hints
 from mcpsignals.trace_context import parse_traceparent
 from starlette.applications import Starlette
 from starlette.routing import Mount
-from test_instrument import build_server
+from test_instrument import RecordingSink, build_server
 
 TRACEPARENT = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
 
@@ -299,6 +302,45 @@ def test_result_type_reads_both_result_shapes():
     assert _result_type({"resultType": "input_required"}) == "input_required"
     assert _result_type({"content": []}) == "complete"
     assert _result_type({"resultType": "complete"}) == "complete"
+    assert _result_type({"resultType": "task"}) == "task"
+    assert _result_type({"resultType": "later"}) == "complete"
+
+
+class _TaskExtension(Extension):
+    identifier = "io.modelcontextprotocol/tasks"
+
+    def __init__(self, is_error):
+        self.is_error = is_error
+
+    async def intercept_tool_call(self, params, ctx, call_next):
+        return {
+            "resultType": "task",
+            "taskId": "task-1",
+            "status": "working",
+            "content": [{"type": "text", "text": "started"}],
+            "isError": self.is_error,
+        }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_error", [False, True])
+async def test_a_returned_task_is_recorded_as_result_type_task(is_error):
+    server = MCPServer("test-server", extensions=[_TaskExtension(is_error)])
+    sink = RecordingSink()
+    instrument(server, server_name="test-server", sinks=[sink], buffer_size=1)
+
+    # Without structured_output=False the client raises on the missing structured content.
+    @server.tool(structured_output=False)
+    def ask() -> str:
+        return "unused"
+
+    async with Client(server) as client:
+        await client.call_tool("ask", {})
+        await asyncio.sleep(0.05)
+
+    assert len(sink.events) == 1
+    assert sink.events[0].success is (not is_error)
+    assert sink.events[0].result_type == "task"
 
 
 def test_error_code_is_known_only_for_mcp_and_validation_errors():

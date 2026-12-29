@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { z } from 'zod';
 import { McpServer, createMcpHandler, inputRequired } from '@modelcontextprotocol/server';
+import { TasksExtension, InMemoryTaskStore } from '@modelcontextprotocol/server/ext/tasks';
 import { instrument, type AnyEvent } from 'mcpsignals';
 import { parseTraceparent } from '../src/trace-context.js';
 import { createInstrumentedServer, connectClient } from './helpers.js';
@@ -162,11 +163,18 @@ test('a removed tool records null hints', async () => {
   assert.equal(events[0].read_only_hint, null);
 });
 
-async function modernToolsCall(register: (server: McpServer) => void, expectedStatus = 200) {
+async function modernToolsCall(
+  register: (server: McpServer) => void,
+  expectedStatus = 200,
+  tasks?: TasksExtension
+) {
   const events: AnyEvent[] = [];
   let flush!: () => Promise<void>;
   const handler = createMcpHandler(() => {
-    const server = new McpServer({ name: 'test-server', version: '1.0.0' });
+    const server = new McpServer(
+      { name: 'test-server', version: '1.0.0' },
+      tasks && { extensions: [tasks] }
+    );
     ({ flush } = instrument(server, {
       serverName: 'test-server',
       sinks: [{ write: async batch => void events.push(...batch) }],
@@ -196,7 +204,9 @@ async function modernToolsCall(register: (server: McpServer) => void, expectedSt
             arguments: {},
             _meta: {
               'io.modelcontextprotocol/protocolVersion': '2026-07-28',
-              'io.modelcontextprotocol/clientCapabilities': {},
+              'io.modelcontextprotocol/clientCapabilities': tasks
+                ? { extensions: { [tasks.id]: {} } }
+                : {},
               traceparent: TRACEPARENT
             }
           }
@@ -260,6 +270,54 @@ test('2026-07-28: input_required the client has no capability for is recorded as
   assert.equal(events[0].success, false);
   assert.equal(events[0].result_type, null);
   assert.equal(events[0].error_code, -32021);
+});
+
+test('2026-07-28: a returned task is recorded as result_type task', async () => {
+  const tasks = new TasksExtension(new InMemoryTaskStore());
+  const { events, body } = await modernToolsCall(
+    server =>
+      server.registerTool('ask', { inputSchema: z.object({}) }, async (_args, ctx) =>
+        tasks.create(ctx)
+      ),
+    200,
+    tasks
+  );
+
+  const { result } = JSON.parse(body);
+  assert.equal(result.resultType, 'task', body);
+  assert.equal(result.status, 'working', body);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].success, true);
+  assert.equal(events[0].result_type, 'task');
+});
+
+test('2026-07-28: an isError task result is a failure with result_type task', async () => {
+  const { events } = await modernToolsCall(
+    server =>
+      server.registerTool('ask', { inputSchema: z.object({}) }, async () => ({
+        resultType: 'task',
+        isError: true,
+        content: [{ type: 'text', text: 'nope' }]
+      })),
+    200,
+    new TasksExtension(new InMemoryTaskStore())
+  );
+
+  assert.equal(events.length, 1);
+  assert.equal(events[0].success, false);
+  assert.equal(events[0].result_type, 'task');
+});
+
+test('2026-07-28: an unknown resultType is recorded as complete', async () => {
+  const { events } = await modernToolsCall(server =>
+    server.registerTool('ask', { inputSchema: z.object({}) }, async () => ({
+      resultType: 'later',
+      content: [{ type: 'text', text: 'ok' }]
+    }))
+  );
+
+  assert.equal(events.length, 1);
+  assert.equal(events[0].result_type, 'complete');
 });
 
 test('parseTraceparent accepts valid headers and rejects everything else', () => {

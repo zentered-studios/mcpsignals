@@ -501,7 +501,10 @@ export function instrument(server: McpServer, options: InstrumentOptions): Instr
       async () => {
         const responseBytes = guarded('response byte count', () => byteLength(result), 0);
         // Absent means complete: the SDK stamps `resultType` after this layer.
-        const resultType = result?.resultType === 'input_required' ? 'input_required' : 'complete';
+        // An unknown value is also recorded as `complete`.
+        const declared = result?.resultType;
+        const resultType =
+          declared === 'input_required' || declared === 'task' ? declared : 'complete';
         if (result?.isError) {
           const errorMessage = extractErrorMessage(result);
           // A kind the handler declared wins; an unknown value falls back to the heuristic.

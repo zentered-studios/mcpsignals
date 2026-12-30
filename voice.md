@@ -27,19 +27,19 @@ From the README:
 
 The right column shows the tone:
 
-| Not this | This |
-| --- | --- |
-| Gain powerful insights into your AI agents. | See which tools agents call, which are slow and which return too much output. |
-| Simply configure a sink and you're good to go! | Pass a sink. Without one, Python writes to the console. |
+| Not this                                       | This                                                                          |
+| ---------------------------------------------- | ----------------------------------------------------------------------------- |
+| Gain powerful insights into your AI agents.    | See which tools agents call, which are slow and which return too much output. |
+| Simply configure a sink and you're good to go! | Pass a sink. Without one, Python writes to the console.                       |
 
 ## Where it changes
 
-| Venue | How it sounds |
-| --- | --- |
-| README and docs | The full voice. Imperative for steps. |
-| Security policy | Formal and exact. No contractions. |
-| Release notes | What changed, who has to act, how. |
-| Posts | One thing we measured or got wrong, with the number. |
+| Venue           | How it sounds                                        |
+| --------------- | ---------------------------------------------------- |
+| README and docs | The full voice. Imperative for steps.                |
+| Security policy | Formal and exact. No contractions.                   |
+| Release notes   | What changed, who has to act, how.                   |
+| Posts           | One thing we measured or got wrong, with the number. |
 
 American English. No em dashes, exclamation marks or emoji.
 

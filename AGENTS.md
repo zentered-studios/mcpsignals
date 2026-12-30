@@ -29,4 +29,6 @@
 - Never run `npm install`. It ignores `vlt-lock.json` and writes `package-lock.json`.
 - The `modifiers` in `vlt.json` pin `typescript` to `^5.9.0` because `rollup-plugin-dts` crashes
   on TS7. Keep the workspace `typescript` ranges at `^5.9.0`.
+- The `typecheck` scripts run TypeScript 7 through the alias `typescript7`. tsup and its `.d.ts`
+  output stay on `typescript`.
 - `vlt-lock.json` gets no Dependabot PRs.

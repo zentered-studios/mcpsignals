@@ -8,6 +8,13 @@
 - CI lints every commit on the PR. A bad message cannot be fixed without a force-push, and force-pushes are blocked. Get the message right before pushing.
 - Never rewrite pushed history.
 
+## Voice
+
+- **Public copy follows [`voice.md`](voice.md).** Read it before you write or edit the README, docs, release announcements or a post,
+  and run its checklist before you hand the text over.
+  It decides how copy sounds,
+  also where a personal style guide says otherwise.
+
 ## Dependencies
 
 - This repo installs with vlt 1.10.1, not npm. `vlt-lock.json` is the lockfile.
